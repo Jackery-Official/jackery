@@ -247,6 +247,7 @@ def _extract_flat_body(raw_data: dict[str, Any]) -> dict[str, Any]:
 
 
 # Sub-device array element devType (different scope from body.devType in type=100/101)
+BATTERY_ITEM_DEV_TYPES = frozenset({1})
 CT_ITEM_DEV_TYPES = frozenset({2, 3, 4})
 PLUG_ITEM_DEV_TYPES = frozenset({6})
 
@@ -296,6 +297,20 @@ def _subdevice_sn(item: dict[str, Any]) -> str | None:
     return item.get("deviceSn") or item.get("sn")
 
 
+def is_battery_item_dev_type(dev_type: int | None) -> bool:
+    """Check if devType belongs to the battery pack family."""
+    return dev_type in BATTERY_ITEM_DEV_TYPES
+
+
+def _battery_entry(item: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a battery pack item: default devType=1 and drop the cmd marker."""
+    entry = dict(item)
+    entry.pop("cmd", None)
+    if entry.get("devType") is None:
+        entry["devType"] = 1
+    return entry
+
+
 def is_ct_item_dev_type(dev_type: int | None) -> bool:
     """Check if devType belongs to CT/Meter family."""
     return dev_type in CT_ITEM_DEV_TYPES
@@ -305,6 +320,8 @@ def subdevice_sensor_group(item: dict[str, Any], *, from_cts_array: bool = False
     """Determine sensor group based on devType and cts source, ignoring body.devType."""
     if from_cts_array or is_ct_item_dev_type(item.get("devType")):
         return "ct"
+    if is_battery_item_dev_type(item.get("devType")):
+        return "battery"
     return "plug"
 
 
@@ -335,7 +352,7 @@ def _all_subdevices_from_cache(data: dict[str, Any], main_device_sn: str | None 
     seen: set[str] = set()
     if main_device_sn:
         seen.add(main_device_sn)
-    for key in ("plugs", "plug", "cts"):
+    for key in ("plugs", "plug", "cts", "batteries"):
         items = data.get(key)
         if not isinstance(items, list):
             continue
@@ -396,6 +413,19 @@ def _merge_subdevice_arrays_into_cache(
             ct_items.append(dict(item))
         cache["cts"] = _merge_subdevice_list(cache.get("cts"), ct_items)
         updated = True
+
+    raw_batteries = body.get("batteryPacks") or body.get("batteries") or body.get("battery")
+    if isinstance(raw_batteries, list) and raw_batteries:
+        battery_items: list[dict[str, Any]] = []
+        for item in raw_batteries:
+            if not isinstance(item, dict):
+                continue
+            sn = _subdevice_sn(item)
+            if sn and sn == main_device_sn:
+                continue
+            battery_items.append(_battery_entry(item))
+        cache["batteries"] = _merge_subdevice_list(cache.get("batteries"), battery_items)
+        updated = True
     return updated
 
 
@@ -409,25 +439,34 @@ def _merge_subdevice_point_update(
     if not device_sn or device_sn == main_device_sn or device_sn == "system":
         return False
 
-    for key in ("plugs", "plug", "cts"):
+    # cmd is a protocol marker (e.g. 111) and must not enter the cache.
+    payload = {k: v for k, v in body.items() if k != "cmd"}
+
+    for key in ("plugs", "plug", "cts", "batteries"):
         items = cache.get(key)
         if not isinstance(items, list):
             continue
         for item in items:
             if isinstance(item, dict) and _subdevice_sn(item) == device_sn:
-                item.update(body)
+                item.update(payload)
                 return True
 
-    entry = dict(body)
+    entry = dict(payload)
     dev_type = entry.get("devType")
     if dev_type is None:
-        if any(k in body for k in ("switchSta", "sysSwitch", "outPw", "inPw", "totalEgy")):
+        if "batSoc" in payload and any(k in payload for k in ("inPw", "outPw", "cellTemp")):
+            entry["devType"] = 1
+            dev_type = 1
+        elif any(k in payload for k in ("switchSta", "sysSwitch", "outPw", "inPw", "totalEgy")):
             entry["devType"] = 6
             dev_type = 6
-        elif any(k in body for k in ("AphasePw", "aPhasePw", "phasePw", "subType")):
+        elif any(k in payload for k in ("AphasePw", "aPhasePw", "phasePw", "subType")):
             entry["devType"] = 3
             dev_type = 3
 
+    if is_battery_item_dev_type(dev_type):
+        cache["batteries"] = _merge_subdevice_list(cache.get("batteries"), [entry])
+        return True
     if dev_type in PLUG_ITEM_DEV_TYPES:
         cache["plugs"] = _merge_subdevice_list(cache.get("plugs"), [entry])
         cache["plug"] = cache["plugs"]
@@ -991,6 +1030,71 @@ SUBDEVICE_SENSORS = {
             "scale": 0.01,
         },
     },
+    # Battery Pack (devType=1)
+    "battery": {
+        "soc": {
+            "key": "batSoc",
+            "name": "Battery SOC",
+            "unit": PERCENTAGE,
+            "device_class": SensorDeviceClass.BATTERY,
+            "state_class": SensorStateClass.MEASUREMENT,
+            "icon": "mdi:battery-50",
+            "cast": "int",
+        },
+        "input_power": {
+            "key": "inPw",
+            "name": "Input Power",
+            "unit": UnitOfPower.WATT,
+            "device_class": SensorDeviceClass.POWER,
+            "state_class": SensorStateClass.MEASUREMENT,
+            "icon": "mdi:battery-arrow-up",
+        },
+        "output_power": {
+            "key": "outPw",
+            "name": "Output Power",
+            "unit": UnitOfPower.WATT,
+            "device_class": SensorDeviceClass.POWER,
+            "state_class": SensorStateClass.MEASUREMENT,
+            "icon": "mdi:battery-arrow-down",
+        },
+        "temperature": {
+            "key": "cellTemp",
+            "name": "Battery Temperature",
+            "unit": UnitOfTemperature.CELSIUS,
+            "device_class": SensorDeviceClass.TEMPERATURE,
+            "state_class": SensorStateClass.MEASUREMENT,
+            "icon": "mdi:thermometer",
+            "scale": 0.1,
+            "round": 4,
+        },
+        "energy_in": {
+            "key": "inEgy",
+            "name": "Input Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:battery-plus",
+            "scale": 0.01,
+            "round": 4,
+        },
+        "energy_out": {
+            "key": "outEgy",
+            "name": "Output Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:battery-minus",
+            "scale": 0.01,
+            "round": 4,
+        },
+    },
+}
+
+# Sub-device group -> display name used in entity names and unique_ids
+SUBDEVICE_GROUP_DEVICE_NAME = {
+    "plug": "Plug",
+    "ct": "CT",
+    "battery": "Battery",
 }
 
 
@@ -1161,7 +1265,7 @@ class JackeryDataCoordinator:
                         # Find and update sub-device in cache
                         self._record_subdevice_seen(device_sn_in_body)
                         # Search in plugs and cts
-                        for key in ["plugs", "plug", "cts"]:
+                        for key in ["plugs", "plug", "cts", "batteries"]:
                             items = self._data_cache.get(key)
                             if isinstance(items, list):
                                 for item in items:
@@ -1195,7 +1299,7 @@ class JackeryDataCoordinator:
                             self._data_cache, body, self._device_sn
                         )
                     # Also check arrays in type 102
-                    for key in ("plugs", "plug", "cts"):
+                    for key in ("plugs", "plug", "cts", "batteryPacks", "batteries"):
                         for item in (body.get(key) or []):
                             if isinstance(item, dict):
                                 self._record_subdevice_seen(_subdevice_sn(item))
@@ -1211,6 +1315,12 @@ class JackeryDataCoordinator:
                         or []
                     )
                     raw_cts = body.get("ct") or body.get("cts") or []
+                    raw_batteries = (
+                        body.get("batteryPacks")
+                        or body.get("batteries")
+                        or body.get("battery")
+                        or []
+                    )
 
                     plug_items: list[dict[str, Any]] = []
                     if isinstance(raw_plugs, list):
@@ -1237,6 +1347,17 @@ class JackeryDataCoordinator:
                             self._record_subdevice_seen(sn)
                             ct_items.append(dict(item))
 
+                    battery_items: list[dict[str, Any]] = []
+                    if isinstance(raw_batteries, list):
+                        for item in raw_batteries:
+                            if not isinstance(item, dict):
+                                continue
+                            sn = _subdevice_sn(item)
+                            if sn and sn == self._device_sn:
+                                continue
+                            self._record_subdevice_seen(sn)
+                            battery_items.append(_battery_entry(item))
+
                     existing_plugs = [
                         p
                         for p in (self._data_cache.get("plugs") or [])
@@ -1259,7 +1380,24 @@ class JackeryDataCoordinator:
 
                     # Phase 2: Support sub-device removal.
                     # Replace cache list for specific devType when receiving type=101 full report, instead of simple merge.
-                    if body_query_devtype == 6:
+                    if body_query_devtype == 1:
+                        # Replace battery pack list
+                        self._data_cache["batteries"] = battery_items
+                        # The shared tail below mirrors "plugs" and logs both list lengths,
+                        # so keep both keys present for hosts that only report battery packs.
+                        self._data_cache.setdefault("plugs", [])
+                        self._data_cache.setdefault("cts", [])
+
+                        reported_batteries = {
+                            _subdevice_sn(b) for b in battery_items if _subdevice_sn(b)
+                        }
+                        for sn in list(self._known_plugs):
+                            if sn not in reported_batteries and any(
+                                    k.startswith(f"jackery_{self._device_sn}_battery_{sn}") for k in self._sensors
+                            ):
+                                self._remove_subdevice_from_ha(sn)
+
+                    elif body_query_devtype == 6:
                         # Replace plug list
                         self._data_cache["plugs"] = plug_items
 
@@ -1286,14 +1424,18 @@ class JackeryDataCoordinator:
                         # Fallback: merge by SN if devType not specified
                         self._data_cache["plugs"] = _merge_subdevice_list(existing_plugs, plug_items)
                         self._data_cache["cts"] = _merge_subdevice_list(existing_cts, ct_items)
+                        self._data_cache["batteries"] = _merge_subdevice_list(
+                            self._data_cache.get("batteries"), battery_items
+                        )
 
                     self._data_cache["plug"] = self._data_cache["plugs"]
 
                     _LOGGER.info(
-                        "type=101 body.devType=%s (query category): plugs=%d cts=%d",
+                        "type=101 body.devType=%s (query category): plugs=%d cts=%d batteries=%d",
                         body_query_devtype,
                         len(self._data_cache["plugs"]),
                         len(self._data_cache["cts"]),
+                        len(self._data_cache.get("batteries") or []),
                     )
                     for item in plug_items:
                         _LOGGER.debug(
@@ -1308,6 +1450,14 @@ class JackeryDataCoordinator:
                             _subdevice_sn(item),
                             item.get("devType"),
                             item.get("subType"),
+                            item.get("commState"),
+                        )
+                    for item in battery_items:
+                        _LOGGER.debug(
+                            "  battery %s item.devType=%s soc=%s commState=%s",
+                            _subdevice_sn(item),
+                            item.get("devType"),
+                            item.get("batSoc"),
                             item.get("commState"),
                         )
 
@@ -1325,7 +1475,7 @@ class JackeryDataCoordinator:
                 elif isinstance(body, dict) and body:
                     self._record_subdevice_seen(_subdevice_sn(body))
                     # Check arrays in body
-                    for key in ("plugs", "plug", "cts"):
+                    for key in ("plugs", "plug", "cts", "batteryPacks", "batteries"):
                         for item in (body.get(key) or []):
                             if isinstance(item, dict):
                                 self._record_subdevice_seen(_subdevice_sn(item))
@@ -1347,6 +1497,9 @@ class JackeryDataCoordinator:
                             "sockets",
                             "cts",
                             "ct",
+                            "batteryPacks",
+                            "batteries",
+                            "battery",
                             "deviceSn",
                             "sn",
                         )
@@ -1794,12 +1947,14 @@ class JackeryDataCoordinator:
         keys = []
         prefix_plug = f"jackery_{self._device_sn}_plug_{sn}_"
         prefix_ct = f"jackery_{self._device_sn}_ct_{sn}_"
+        prefix_battery = f"jackery_{self._device_sn}_battery_{sn}_"
         switch_id = f"jackery_{self._device_sn}_plug_{sn}_switch"
-        
+
         for sensor_id in self._sensors:
             if (
                 sensor_id.startswith(prefix_plug)
                 or sensor_id.startswith(prefix_ct)
+                or sensor_id.startswith(prefix_battery)
                 or sensor_id == switch_id
             ):
                 keys.append(sensor_id)
@@ -1927,8 +2082,8 @@ class JackeryDataCoordinator:
         except Exception as e:
             _LOGGER.debug(f"Error sending Read All Settings (Type 2): {e}")
 
-        # 2. Poll Sub-devices (Type 100) - devType=2 CT family; devType=6 Smart Plug
-        for poll_dev_type in (2, 6):
+        # 2. Poll Sub-devices (Type 100) - devType=1 Battery Pack; devType=2 CT family; devType=6 Smart Plug
+        for poll_dev_type in (1, 2, 6):
             try:
                 payload_100 = {
                     "type": 100,
@@ -1942,7 +2097,7 @@ class JackeryDataCoordinator:
             except Exception as e:
                 _LOGGER.warning(f"Error polling sub-devices (Type 100 devType={poll_dev_type}): {e}")
 
-        _LOGGER.debug("Sent all poll requests (25, 105, 2, 100[2,6]) to %s", action_topic)
+        _LOGGER.debug("Sent all poll requests (25, 105, 2, 100[1,2,6]) to %s", action_topic)
 
 
 async def async_setup_entry(
@@ -2124,7 +2279,7 @@ class JackerySubDeviceSensor(SensorEntity):
         self._coordinator = coordinator
         self._sensor_group = sensor_group
 
-        device_name = "CT" if sensor_group == "ct" else "Plug"
+        device_name = SUBDEVICE_GROUP_DEVICE_NAME.get(sensor_group, "Plug")
 
         # Entity Name: "Power", "Energy", etc.
         self._attr_name = self._sensor_config["name"]
@@ -2145,7 +2300,7 @@ class JackerySubDeviceSensor(SensorEntity):
             "via_device": (DOMAIN, host_sn) if host_sn else (DOMAIN, config_entry_id),
             "name": f"Jackery {host_sn} {device_name} {plug_sn}" if host_sn else f"Jackery {device_name} {plug_sn}",
             "manufacturer": "Jackery",
-            "model": f"Sub-device Type {dev_type}",
+            "model": "Battery Pack" if sensor_group == "battery" else f"Sub-device Type {dev_type}",
         }
 
     @property
@@ -2165,6 +2320,8 @@ class JackerySubDeviceSensor(SensorEntity):
         """Receive data from coordinator."""
         if self._sensor_group == "ct":
             plugs = data.get("cts")
+        elif self._sensor_group == "battery":
+            plugs = data.get("batteries")
         else:
             plugs = data.get("plugs") or data.get("plug")
         if not plugs or not isinstance(plugs, list):
@@ -2215,9 +2372,12 @@ class JackerySubDeviceSensor(SensorEntity):
         
         if val is not None:
             try:
-                native_val = float(val)
-                scale = self._sensor_config.get("scale", 1)
-                self._attr_native_value = native_val * scale
+                native_val = float(val) * self._sensor_config.get("scale", 1)
+                if self._sensor_config.get("cast") == "int":
+                    native_val = int(native_val)
+                elif self._sensor_config.get("round") is not None:
+                    native_val = round(native_val, self._sensor_config["round"])
+                self._attr_native_value = native_val
                 self.async_write_ha_state()
             except (TypeError, ValueError):
                 pass
@@ -2246,6 +2406,11 @@ class JackerySubDeviceSensor(SensorEntity):
             "outPw": raw.get("outPw"),
             "switchSta": raw.get("switchSta") if raw.get("switchSta") is not None else raw.get("sysSwitch"),
             "totalEgy": raw.get("totalEgy"),
+            # Battery pack fields
+            "batSoc": raw.get("batSoc"),
+            "cellTemp": raw.get("cellTemp"),
+            "inEgy": raw.get("inEgy"),
+            "outEgy": raw.get("outEgy"),
             # CT Fields
             "TphasePw": raw.get("TphasePw") or raw.get("tPhasePw"),
             "TnphasePw": raw.get("TnphasePw") or raw.get("tnPhasePw"),

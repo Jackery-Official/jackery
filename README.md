@@ -18,6 +18,7 @@ For details, see [SolarVault 3 Series HA Entity List](custom_components/jackery/
 
 - **Smart Plug:** Load power, cumulative energy consumption, and an on/off switch (up to 10 per host). When `commMode=1` (local), the plug can be controlled through MQTT. When `commMode=2` (cloud platform), Home Assistant rejects control commands and prompts you to use the app.
 - **Smart CT:** Real-time power, cumulative forward (imported) energy (`Forward Energy`), and cumulative reverse (exported) energy (`Reverse Energy`) (up to one per host).
+- **Battery Pack:** State of charge, input/output power, temperature, and cumulative input/output energy. Read-only, no control entities are created.
 - If child-device data is no longer present in host MQTT messages, the corresponding entities are marked `Unavailable`. They are restored automatically when the data reappears.
 
 ## 2. Prerequisites

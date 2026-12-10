@@ -79,6 +79,12 @@
 | Plug Switch | `switch` | - | Smart plug switch |
 | Plug Power | `sensor` | W | Smart plug power |
 | Plug Energy | `sensor` | kWh | Smart plug energy |
+| Battery SOC | `sensor` | % | Battery pack state of charge |
+| Battery Input Power | `sensor` | W | Battery pack input power |
+| Battery Output Power | `sensor` | W | Battery pack output power |
+| Battery Temperature | `sensor` | °C | Battery pack temperature |
+| Battery Input Energy | `sensor` | kWh | Cumulative battery pack input energy |
+| Battery Output Energy | `sensor` | kWh | Cumulative battery pack output energy |
 | CT Total Forward Power | `sensor` | W | CT Total Forward Power |
 | CT Phase A Forward Power | `sensor` | W | CT Phase A Forward Power |
 | CT Phase B Forward Power | `sensor` | W | CT Phase B Forward Power |
