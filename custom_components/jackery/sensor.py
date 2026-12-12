@@ -30,8 +30,8 @@ HOST_OFFLINE_TIMEOUT = 300  # Host offline timeout (seconds), mark as Unavailabl
 DATA_STALE_TIMEOUT = 60  # Host data stale threshold (seconds), keep last value with data_stale=True
 SUBDEVICE_OFFLINE_TIMEOUT = 300  # Sub-device independent offline timeout (seconds)
 OFFLINE_TIMEOUT = HOST_OFFLINE_TIMEOUT  # Backward-compatible alias
-# Prompt for re-auth if no response received within this duration after setup
-REAUTH_HINT_TIMEOUT = 120
+# Log a one-time diagnostic warning if no response received within this duration after setup (never triggers reauth)
+NO_RESPONSE_WARN_TIMEOUT = 120
 
 # Host operation status mapping (stat field)
 DEVICE_STATUS_MAP = {
@@ -1020,6 +1020,7 @@ class JackeryDataCoordinator:
         self._soft_ver = None     # Firmware bundle version (softver)
         self._reauth_started = False  # Prevent redundant Token re-auth triggers
         self._ever_received = False   # Whether any valid message for this host was received since start
+        self._no_response_warned = False  # Prevent repeated no-response diagnostic warnings
         self._is_stale = False        # Whether host data has exceeded DATA_STALE_TIMEOUT
         self._start_time = time.time()
         self.add_entities_callback = None # Callback to add new entities
@@ -1618,15 +1619,13 @@ class JackeryDataCoordinator:
     def _trigger_reauth(self, reason: str = "") -> None:
         """Trigger HA integration page "Reauthentication Required".
 
-        Note: Device does not respond when Token is rejected (confirmed by vendor).
-        Cannot determine auth failure from a single message. Using heuristic: if no response
-        received for a long time after setup, Token is likely invalid (or SN is wrong).
+        Only invoked on explicit device authentication failure (type=123, errorCode=401).
         """
         if self._reauth_started:
             return
         self._reauth_started = True
         _LOGGER.error(
-            "Device %s never responded since setup, possible Token rejection. %s",
+            "Authentication failed for device %s, triggering re-authentication. %s",
             self._device_sn,
             reason,
         )
@@ -1877,13 +1876,20 @@ class JackeryDataCoordinator:
                     # Host is online, but check sub-device independent timeouts
                     self._check_for_new_plugs(self._data_cache)
 
-                # 启发式：配置后持续轮询却长时间从未收到任何响应 → 极可能 Token 无效
+                # 超过 120 秒仍未收到首包时仅记录一次性诊断告警，不误触发 Reauth
                 if (
                     not self._ever_received
+                    and not self._no_response_warned
                     and self._device_sn
-                    and time.time() - self._start_time > REAUTH_HINT_TIMEOUT
+                    and time.time() - self._start_time > NO_RESPONSE_WARN_TIMEOUT
                 ):
-                    self._trigger_reauth("no response within reauth hint window")
+                    self._no_response_warned = True
+                    _LOGGER.warning(
+                        "No MQTT data received for device %s within %ds after setup. "
+                        "Please check device network connectivity, MQTT broker settings, or local Token.",
+                        self._device_sn,
+                        NO_RESPONSE_WARN_TIMEOUT,
+                    )
 
                 if not self._device_sn:
                     _LOGGER.debug("Waiting for device SN discovery...")
