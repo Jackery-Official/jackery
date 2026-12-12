@@ -26,7 +26,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # Constants
 REQUEST_INTERVAL = 5  # Data request interval (seconds), Phase 2 requires 5s
-OFFLINE_TIMEOUT = 60  # Offline timeout (seconds), mark as Unavailable if no report received
+HOST_OFFLINE_TIMEOUT = 300  # Host offline timeout (seconds), mark as Unavailable if no valid data received
+DATA_STALE_TIMEOUT = 60  # Host data stale threshold (seconds), keep last value with data_stale=True
+SUBDEVICE_OFFLINE_TIMEOUT = 300  # Sub-device independent offline timeout (seconds)
+OFFLINE_TIMEOUT = HOST_OFFLINE_TIMEOUT  # Backward-compatible alias
 # Prompt for re-auth if no response received within this duration after setup
 REAUTH_HINT_TIMEOUT = 120
 
@@ -1017,10 +1020,11 @@ class JackeryDataCoordinator:
         self._soft_ver = None     # Firmware bundle version (softver)
         self._reauth_started = False  # Prevent redundant Token re-auth triggers
         self._ever_received = False   # Whether any valid message for this host was received since start
+        self._is_stale = False        # Whether host data has exceeded DATA_STALE_TIMEOUT
         self._start_time = time.time()
         self.add_entities_callback = None # Callback to add new entities
         self.add_switch_entities_callback = None # Callback to add new switch entities
-        self._data_cache = {} # Cache for merged data from status and events
+        self._data_cache = {"plugs": [], "plug": [], "cts": []}  # Cache for merged data from status and events
 
         # Topic patterns
         # Phase 2: Use independent MQTT topics for each host.
@@ -1114,10 +1118,6 @@ class JackeryDataCoordinator:
                     # Task isolation: only handle messages for this host to prevent data contamination.
                     _LOGGER.debug(f"Ignoring data from another device: {sn}")
                     return
-
-            # Only update heartbeat for this host's messages to ensure accurate offline detection.
-            self._last_update_time = time.time()
-            self._ever_received = True
 
             # Parse Payload
             try:
@@ -1259,6 +1259,9 @@ class JackeryDataCoordinator:
 
                     # Phase 2: Support sub-device removal.
                     # Replace cache list for specific devType when receiving type=101 full report, instead of simple merge.
+                    self._data_cache.setdefault("plugs", [])
+                    self._data_cache.setdefault("cts", [])
+
                     if body_query_devtype == 6:
                         # Replace plug list
                         self._data_cache["plugs"] = plug_items
@@ -1287,13 +1290,13 @@ class JackeryDataCoordinator:
                         self._data_cache["plugs"] = _merge_subdevice_list(existing_plugs, plug_items)
                         self._data_cache["cts"] = _merge_subdevice_list(existing_cts, ct_items)
 
-                    self._data_cache["plug"] = self._data_cache["plugs"]
+                    self._data_cache["plug"] = self._data_cache.get("plugs", [])
 
                     _LOGGER.info(
                         "type=101 body.devType=%s (query category): plugs=%d cts=%d",
                         body_query_devtype,
-                        len(self._data_cache["plugs"]),
-                        len(self._data_cache["cts"]),
+                        len(self._data_cache.get("plugs", [])),
+                        len(self._data_cache.get("cts", [])),
                     )
                     for item in plug_items:
                         _LOGGER.debug(
@@ -1320,6 +1323,7 @@ class JackeryDataCoordinator:
                             self._device_sn,
                         )
                         self._trigger_reauth("device reported token mismatch (123/401)")
+                    return
 
                 # Type 25 or other payloads (host fields + optional sub-device arrays/updates)
                 elif isinstance(body, dict) and body:
@@ -1355,6 +1359,8 @@ class JackeryDataCoordinator:
                         self._merge_normalized_cache(main_body)
                     elif not sub_updated and not point_updated:
                         self._merge_normalized_cache(body)
+                else:
+                    return
 
             except json.JSONDecodeError:
                 _LOGGER.warning(f"Invalid JSON payload on {topic}")
@@ -1369,6 +1375,11 @@ class JackeryDataCoordinator:
 
             self._distribute_data(self._data_cache)
 
+            # Update host heartbeat only after parsing and entity distribution succeed
+            self._last_update_time = time.time()
+            self._ever_received = True
+            self._is_stale = False
+
         except Exception as e:
             _LOGGER.error(f"Error handling message: {e}")
 
@@ -1380,10 +1391,10 @@ class JackeryDataCoordinator:
         # 1. Update availability for all known sub-devices
         for sn in list(self._known_plugs):
             last_seen = self._subdevice_last_seen.get(sn, 0)
-            is_available = (now - last_seen) <= OFFLINE_TIMEOUT
+            is_available = (now - last_seen) <= SUBDEVICE_OFFLINE_TIMEOUT
             
             # Special case: if we just started, give it some grace period if we haven't seen it yet
-            if last_seen == 0 and (now - self._start_time) < OFFLINE_TIMEOUT:
+            if last_seen == 0 and (now - self._start_time) < SUBDEVICE_OFFLINE_TIMEOUT:
                 is_available = True
 
             self._set_subdevice_available(sn, is_available)
@@ -1848,9 +1859,21 @@ class JackeryDataCoordinator:
 
         while True:
             try:
-                if time.time() - self._last_update_time > OFFLINE_TIMEOUT:
+                elapsed = time.time() - self._last_update_time
+                if elapsed > HOST_OFFLINE_TIMEOUT:
                     self._mark_all_offline()
                 else:
+                    if elapsed > DATA_STALE_TIMEOUT and not self._is_stale:
+                        self._is_stale = True
+                        _LOGGER.warning(
+                            "Host %s data is stale (%ds since last update); keeping last values until %ds timeout",
+                            self._device_sn,
+                            int(elapsed),
+                            HOST_OFFLINE_TIMEOUT,
+                        )
+                        for entity in self._sensors.values():
+                            if isinstance(entity, JackerySensor) and entity.available:
+                                entity.async_write_ha_state()
                     # Host is online, but check sub-device independent timeouts
                     self._check_for_new_plugs(self._data_cache)
 
@@ -2087,6 +2110,10 @@ class JackerySensor(SensorEntity):
         attrs: dict[str, Any] = {
             "device_sn": self._coordinator._device_sn,
             "raw_key": self._config.get("json_key"),
+            "data_stale": (
+                self._coordinator._is_stale
+                or (time.time() - self._coordinator._last_update_time) > DATA_STALE_TIMEOUT
+            ),
         }
         # funcEnable bit decoding for troubleshooting
         if self._sensor_id == "func_enable":
