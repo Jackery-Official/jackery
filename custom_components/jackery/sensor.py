@@ -541,6 +541,22 @@ SENSORS = {
         "device_class": SensorDeviceClass.POWER,
         "state_class": SensorStateClass.MEASUREMENT,
     },
+    "internal_battery_charge_power": {
+        "json_key": "internalBatInPw",
+        "name": "Internal Battery Charge Power",
+        "unit": UnitOfPower.WATT,
+        "icon": "mdi:battery-charging",
+        "device_class": SensorDeviceClass.POWER,
+        "state_class": SensorStateClass.MEASUREMENT,
+    },
+    "internal_battery_discharge_power": {
+        "json_key": "internalBatOutPw",
+        "name": "Internal Battery Discharge Power",
+        "unit": UnitOfPower.WATT,
+        "icon": "mdi:battery-minus",
+        "device_class": SensorDeviceClass.POWER,
+        "state_class": SensorStateClass.MEASUREMENT,
+    },
     "battery_temperature": {
         "json_key": "cellTemp",
         "name": "Battery Temperature",
@@ -1325,6 +1341,18 @@ class JackeryDataCoordinator:
                         )
                         self._trigger_reauth("device reported token mismatch (123/401)")
                     return
+
+                # Type 2: Host settings & internal battery telemetry.
+                # Rename internal battery batInPw/batOutPw so it does not overwrite type=106 system stack power.
+                elif msg_code == 2 and isinstance(body, dict) and body:
+                    type2_body = {
+                        k: v for k, v in body.items() if k not in ("deviceSn", "sn")
+                    }
+                    if "batInPw" in type2_body:
+                        type2_body["internalBatInPw"] = type2_body.pop("batInPw")
+                    if "batOutPw" in type2_body:
+                        type2_body["internalBatOutPw"] = type2_body.pop("batOutPw")
+                    self._merge_normalized_cache(type2_body)
 
                 # Type 25 or other payloads (host fields + optional sub-device arrays/updates)
                 elif isinstance(body, dict) and body:
