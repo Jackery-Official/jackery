@@ -9,8 +9,8 @@ from typing import Any, Callable
 
 from homeassistant.components import mqtt as ha_mqtt
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
-    SensorEntity,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -2040,7 +2040,7 @@ async def async_setup_entry(
     await coordinator.async_start()
 
 
-class JackerySensor(SensorEntity):
+class JackerySensor(RestoreSensor):
     """Jackery Sensor."""
     # ... (Existing JackerySensor Code) ...
     def __init__(
@@ -2081,6 +2081,13 @@ class JackerySensor(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (
+            self._attr_state_class in (SensorStateClass.TOTAL, SensorStateClass.TOTAL_INCREASING)
+            and getattr(self, "_attr_native_value", None) is None
+        ):
+            last_sensor_data = await self.async_get_last_sensor_data()
+            if last_sensor_data is not None and last_sensor_data.native_value is not None:
+                self._attr_native_value = last_sensor_data.native_value
         self._coordinator.register_sensor(self._sensor_id, self)
 
     async def async_will_remove_from_hass(self) -> None:
@@ -2164,7 +2171,7 @@ class JackerySensor(SensorEntity):
         return attrs
 
 
-class JackerySubDeviceSensor(SensorEntity):
+class JackerySubDeviceSensor(RestoreSensor):
     """Jackery Smart Plug / CT Sub-device Sensor."""
 
     def __init__(
@@ -2215,6 +2222,13 @@ class JackerySubDeviceSensor(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (
+            self._attr_state_class in (SensorStateClass.TOTAL, SensorStateClass.TOTAL_INCREASING)
+            and getattr(self, "_attr_native_value", None) is None
+        ):
+            last_sensor_data = await self.async_get_last_sensor_data()
+            if last_sensor_data is not None and last_sensor_data.native_value is not None:
+                self._attr_native_value = last_sensor_data.native_value
         # Register with coordinator using a unique ID format
         self._coordinator.register_sensor(self._attr_unique_id, self)
 
