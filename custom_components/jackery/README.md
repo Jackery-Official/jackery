@@ -67,7 +67,7 @@
 ### 子设备（Smart CT / Smart Plug）
 
 - **Smart Plug**：负载功率、累计用电量、开 / 关开关（每台主机最多 10 个）。`commMode=1`（本地）时可通过 MQTT 控制；`commMode=2`（云平台）时 HA 会拒绝下发并提示使用 App。
- - **Smart CT**：实时总正/负向功率 (`CT Total Forward/Reverse Power`)、分相正/负向功率、累计正向（购电）电量 `CT Forward Energy`、累计反向（馈网）电量 `CT Reverse Energy`（每台主机最多 1 台）。
+ - **Smart CT**：实时总正/负向功率 (`CT Total Forward/Reverse Power`)、分相正/负向功率、分相正/负向累计电量 (`CT Phase A/B/C Forward/Reverse Energy`)、累计正向（购电）电量 `CT Forward Energy`、累计反向（馈网）电量 `CT Reverse Energy`（每台主机最多 1 台）。
 - 子设备数据从主机 MQTT 消息中消失时，对应实体标记为 `Unavailable`，重新出现时自动恢复。
 
 ## 前置要求

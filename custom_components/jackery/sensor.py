@@ -1029,6 +1029,60 @@ SUBDEVICE_SENSORS = {
             "icon": "mdi:transmission-tower-export",
             "scale": 0.01,
         },
+        "energy_a_forward": {
+            "key": "aPhaseEgy", # Phase A Forward Energy
+            "name": "CT Phase A Forward Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:transmission-tower-import",
+            "scale": 0.01,
+        },
+        "energy_b_forward": {
+            "key": "bPhaseEgy", # Phase B Forward Energy
+            "name": "CT Phase B Forward Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:transmission-tower-import",
+            "scale": 0.01,
+        },
+        "energy_c_forward": {
+            "key": "cPhaseEgy", # Phase C Forward Energy
+            "name": "CT Phase C Forward Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:transmission-tower-import",
+            "scale": 0.01,
+        },
+        "energy_a_reverse": {
+            "key": "anPhaseEgy", # Phase A Reverse Energy
+            "name": "CT Phase A Reverse Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:transmission-tower-export",
+            "scale": 0.01,
+        },
+        "energy_b_reverse": {
+            "key": "bnPhaseEgy", # Phase B Reverse Energy
+            "name": "CT Phase B Reverse Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:transmission-tower-export",
+            "scale": 0.01,
+        },
+        "energy_c_reverse": {
+            "key": "cnPhaseEgy", # Phase C Reverse Energy
+            "name": "CT Phase C Reverse Energy",
+            "unit": UnitOfEnergy.KILO_WATT_HOUR,
+            "device_class": SensorDeviceClass.ENERGY,
+            "state_class": SensorStateClass.TOTAL_INCREASING,
+            "icon": "mdi:transmission-tower-export",
+            "scale": 0.01,
+        },
     },
     # Battery Pack (devType=1)
     "battery": {
@@ -2364,6 +2418,18 @@ class JackerySubDeviceSensor(SensorEntity):
             elif self._sensor_key == "energy_reverse":
                 # For Reverse Energy (Export) - 只取设备上报值
                 val = my_plug.get("TnphaseEgy") if my_plug.get("TnphaseEgy") is not None else my_plug.get("tnPhaseEgy")
+            elif self._sensor_key == "energy_a_forward":
+                val = my_plug.get("AphaseEgy") if my_plug.get("AphaseEgy") is not None else my_plug.get("aPhaseEgy")
+            elif self._sensor_key == "energy_b_forward":
+                val = my_plug.get("BphaseEgy") if my_plug.get("BphaseEgy") is not None else my_plug.get("bPhaseEgy")
+            elif self._sensor_key == "energy_c_forward":
+                val = my_plug.get("CphaseEgy") if my_plug.get("CphaseEgy") is not None else my_plug.get("cPhaseEgy")
+            elif self._sensor_key == "energy_a_reverse":
+                val = my_plug.get("AnphaseEgy") if my_plug.get("AnphaseEgy") is not None else my_plug.get("anPhaseEgy")
+            elif self._sensor_key == "energy_b_reverse":
+                val = my_plug.get("BnphaseEgy") if my_plug.get("BnphaseEgy") is not None else my_plug.get("bnPhaseEgy")
+            elif self._sensor_key == "energy_c_reverse":
+                val = my_plug.get("CnphaseEgy") if my_plug.get("CnphaseEgy") is not None else my_plug.get("cnPhaseEgy")
         else:
             # Smart Plug logic
             val = my_plug.get(target_key)
@@ -2422,4 +2488,10 @@ class JackerySubDeviceSensor(SensorEntity):
             "CnphasePw": raw.get("CnphasePw") or raw.get("cnPhasePw"),
             "TphaseEgy": raw.get("TphaseEgy") or raw.get("tPhaseEgy"),
             "TnphaseEgy": raw.get("TnphaseEgy") or raw.get("tnPhaseEgy"),
+            "aPhaseEgy": raw.get("AphaseEgy") if raw.get("AphaseEgy") is not None else raw.get("aPhaseEgy"),
+            "bPhaseEgy": raw.get("BphaseEgy") if raw.get("BphaseEgy") is not None else raw.get("bPhaseEgy"),
+            "cPhaseEgy": raw.get("CphaseEgy") if raw.get("CphaseEgy") is not None else raw.get("cPhaseEgy"),
+            "anPhaseEgy": raw.get("AnphaseEgy") if raw.get("AnphaseEgy") is not None else raw.get("anPhaseEgy"),
+            "bnPhaseEgy": raw.get("BnphaseEgy") if raw.get("BnphaseEgy") is not None else raw.get("bnPhaseEgy"),
+            "cnPhaseEgy": raw.get("CnphaseEgy") if raw.get("CnphaseEgy") is not None else raw.get("cnPhaseEgy"),
         }

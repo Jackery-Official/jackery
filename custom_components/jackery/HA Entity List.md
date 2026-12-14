@@ -95,3 +95,9 @@
 | CT Phase C Reverse Power | `sensor` | W | CT Phase C Reverse Power |
 | CT Forward Energy | `sensor` | kWh | CT forward energy |
 | CT Reverse Energy | `sensor` | kWh | CT reverse energy |
+| CT Phase A Forward Energy | `sensor` | kWh | CT phase A forward energy |
+| CT Phase B Forward Energy | `sensor` | kWh | CT phase B forward energy |
+| CT Phase C Forward Energy | `sensor` | kWh | CT phase C forward energy |
+| CT Phase A Reverse Energy | `sensor` | kWh | CT phase A reverse energy |
+| CT Phase B Reverse Energy | `sensor` | kWh | CT phase B reverse energy |
+| CT Phase C Reverse Energy | `sensor` | kWh | CT phase C reverse energy |
