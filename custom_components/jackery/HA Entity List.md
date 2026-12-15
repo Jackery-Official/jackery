@@ -89,3 +89,16 @@
 | CT Phase C Reverse Power | `sensor` | W | CT Phase C Reverse Power |
 | CT Forward Energy | `sensor` | kWh | CT forward energy |
 | CT Reverse Energy | `sensor` | kWh | CT reverse energy |
+
+---
+
+### 3. Operation Status (`Status` / `stat` 0–5) Reference
+
+| Raw Value | State Key | Meaning | Trigger Condition | Recovery / Exit Condition |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `normal` | Normal | System is operating normally (charging, discharging, or grid-tied) | — |
+| `1` | `waiting` | Waiting (Grid/PV Ready) | Transitional state while synchronizing with the grid or waiting for PV input to reach start-up threshold (not a fault) | Automatically transitions to `normal` once grid sync completes or PV power meets threshold |
+| `2` | `alarm` | Alarm | Non-fatal warning/protection active (e.g., temperature or grid voltage warning); check Jackery App for details | Clears automatically once operating parameters return within safe limits |
+| `3` | `fault` | Fault | Hardware or protection fault requiring attention; inverter output may be halted | Resolve underlying fault per Jackery App / support guidance and reboot if needed |
+| `4` | `standby` | Standby | System is idle/sleeping with no active charge/discharge demand (e.g., Auto Standby active) | Wakes automatically when PV input, load demand, or a scheduled task resumes |
+| `5` | `low_power` | Low Power (Over-discharge Protection) | Battery SOC reached the discharge cut-off limit (e.g., `socDischgLimit`) with insufficient PV input; inverter discharge pauses to prevent over-discharge (not a fault) | Automatically exits once PV charging resumes or grid charging raises SOC above the protection hysteresis |

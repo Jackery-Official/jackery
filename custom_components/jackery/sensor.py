@@ -447,6 +447,7 @@ SENSORS = {
     "device_status": {
         "json_key": "stat",
         "name": "Status",
+        "translation_key": "device_status",
         "unit": None,
         "icon": "mdi:state-machine",
         "device_class": SensorDeviceClass.ENUM,
@@ -465,6 +466,7 @@ SENSORS = {
     "ongrid_status": {
         "json_key": "ongridStat",
         "name": "OnGrid Status",
+        "translation_key": "ongrid_status",
         "unit": None,
         "icon": "mdi:transmission-tower",
         "device_class": SensorDeviceClass.ENUM,
@@ -475,6 +477,7 @@ SENSORS = {
     "ct_status": {
         "json_key": "ctStat",
         "name": "CT Status",
+        "translation_key": "ct_status",
         "unit": None,
         "icon": "mdi:current-ac",
         "device_class": SensorDeviceClass.ENUM,
@@ -485,6 +488,7 @@ SENSORS = {
     "grid_meter_link": {
         "json_key": "gridSate",
         "name": "Grid Meter Link",
+        "translation_key": "grid_meter_link",
         "unit": None,
         "icon": "mdi:lan-connect",
         "device_class": SensorDeviceClass.ENUM,
@@ -2061,6 +2065,8 @@ class JackerySensor(RestoreSensor):
         self._attr_state_class = self._config["state_class"]
         if self._config.get("options") is not None:
             self._attr_options = self._config["options"]
+        if self._config.get("translation_key") is not None:
+            self._attr_translation_key = self._config["translation_key"]
 
         device_sn = getattr(coordinator, "_device_sn", None)
         self._attr_unique_id = f"jackery_{device_sn}_{sensor_id}" if device_sn else f"jackery_{sensor_id}"
