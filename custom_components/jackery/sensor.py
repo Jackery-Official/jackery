@@ -1,5 +1,6 @@
 """Jackery Sensor Platform."""
 import asyncio
+import inspect
 import json
 import logging
 import random
@@ -1042,6 +1043,7 @@ class JackeryDataCoordinator:
         self._ever_received = False   # Whether any valid message for this host was received since start
         self._no_response_warned = False  # Prevent repeated no-response diagnostic warnings
         self._is_stale = False        # Whether host data has exceeded DATA_STALE_TIMEOUT
+        self._via_device_id_supported: bool | None = None  # Cached HA via_device_id capability
         self._start_time = time.time()
         self.add_entities_callback = None # Callback to add new entities
         self.add_switch_entities_callback = None # Callback to add new switch entities
@@ -1620,18 +1622,71 @@ class JackeryDataCoordinator:
         if changed:
             self._update_device_registry()
 
+    def _get_device_entry(
+        self, identifier: tuple[str, str], config_entry_id: str | None = None
+    ) -> Any:
+        """Look up a DeviceEntry using HA 2026.8+ scoped API with fallback for older HA."""
+        dev_reg = dr.async_get(self.hass)
+        entry_id = config_entry_id or getattr(self, "config_entry_id", None)
+        if hasattr(dev_reg, "async_get_device_by_identifier") and entry_id:
+            try:
+                return dev_reg.async_get_device_by_identifier(
+                    identifier, config_entry_id=entry_id
+                )
+            except TypeError:
+                try:
+                    return dev_reg.async_get_device_by_identifier(entry_id, identifier)
+                except TypeError:
+                    pass
+        if entry_id and hasattr(dr, "async_entries_for_config_entry"):
+            for dev in dr.async_entries_for_config_entry(dev_reg, entry_id):
+                if identifier in dev.identifiers:
+                    return dev
+            return None
+        return dev_reg.async_get_device(identifiers={identifier})
+
+    def _supports_via_device_id(self, dev_reg: Any) -> bool:
+        """Check whether the running Home Assistant version supports via_device_id."""
+        if self._via_device_id_supported is None:
+            try:
+                params = inspect.signature(dev_reg.async_get_or_create).parameters
+                self._via_device_id_supported = "via_device_id" in params
+            except (TypeError, ValueError):
+                self._via_device_id_supported = hasattr(
+                    dev_reg, "async_get_device_by_identifier"
+                )
+        return self._via_device_id_supported
+
+    def get_subdevice_via_info(self, config_entry_id: str) -> dict[str, Any]:
+        """Return via_device_id (HA 2026.8+) or legacy via_device for sub-device DeviceInfo."""
+        dev_reg = dr.async_get(self.hass)
+        host_sn = self._device_sn
+        if self._supports_via_device_id(dev_reg):
+            host_device = None
+            if host_sn:
+                host_device = self._get_device_entry((DOMAIN, host_sn), config_entry_id)
+            if host_device is None and config_entry_id:
+                host_device = self._get_device_entry(
+                    (DOMAIN, config_entry_id), config_entry_id
+                )
+            if host_device is not None:
+                return {"via_device_id": host_device.id}
+            return {}
+        return {
+            "via_device": (DOMAIN, host_sn) if host_sn else (DOMAIN, config_entry_id)
+        }
+
     def _update_device_registry(self) -> None:
         """Dynamically update HA device model and firmware version based on deviceType/softver."""
         if not self._device_sn:
             return
         dev_reg = dr.async_get(self.hass)
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, self._device_sn)})
-        if device is None:
+        entry_id = getattr(self, "config_entry_id", None)
+        device = self._get_device_entry((DOMAIN, self._device_sn), entry_id)
+        if device is None and entry_id:
             # Fallback to config_entry_id if not found by SN yet (e.g. during migration)
-            entry_id = getattr(self, "config_entry_id", None)
-            if entry_id:
-                device = dev_reg.async_get_device(identifiers={(DOMAIN, entry_id)})
-        
+            device = self._get_device_entry((DOMAIN, entry_id), entry_id)
+
         if device is None:
             return
 
@@ -1861,7 +1916,7 @@ class JackeryDataCoordinator:
         """Remove unbound sub-device and its entities from Home Assistant."""
         dev_reg = dr.async_get(self.hass)
         # Identifiers must match JackerySubDeviceSensor definition
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, f"sub_{self._device_sn}_{sn}")})
+        device = self._get_device_entry((DOMAIN, f"sub_{self._device_sn}_{sn}"))
 
         if device:
             dev_reg.async_remove_device(device.id)
@@ -2196,6 +2251,7 @@ class JackerySubDeviceSensor(RestoreSensor):
         self._sensor_key = sensor_key
         self._sensor_config = sensor_config
         self._coordinator = coordinator
+        self._config_entry_id = config_entry_id
         self._sensor_group = sensor_group
 
         device_name = "CT" if sensor_group == "ct" else "Plug"
@@ -2214,12 +2270,19 @@ class JackerySubDeviceSensor(RestoreSensor):
         self._attr_unique_id = f"jackery_{host_sn}_{device_name.lower()}_{plug_sn}_{safe_key}"
         self._attr_has_entity_name = True
 
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, f"sub_{host_sn}_{plug_sn}")}, 
-            "via_device": (DOMAIN, host_sn) if host_sn else (DOMAIN, config_entry_id),
+        self._base_device_info = {
+            "identifiers": {(DOMAIN, f"sub_{host_sn}_{plug_sn}")},
             "name": f"Jackery {host_sn} {device_name} {plug_sn}" if host_sn else f"Jackery {device_name} {plug_sn}",
             "manufacturer": "Jackery",
             "model": f"Sub-device Type {dev_type}",
+        }
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        """Return sub-device info using via_device_id on HA 2026.8+ or via_device on older HA."""
+        return {
+            **self._base_device_info,
+            **self._coordinator.get_subdevice_via_info(self._config_entry_id),
         }
 
     @property
