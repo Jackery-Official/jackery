@@ -27,8 +27,10 @@
 | Average SOC | `sensor` | % | Current System Average SOC (Main Unit + Expansion Battery Packs) |
 | Battery Temperature | `sensor` | °C | Battery internal temperature |
 | Battery Count | `sensor` | - | Number of connected battery packs |
-| Battery Charge Power | `sensor` | W | Current battery charging power |
-| Battery Discharge Power | `sensor` | W | Current battery discharging power |
+| Battery Charge Power | `sensor` | W | Current system total battery charging power (`type=106`) |
+| Battery Discharge Power | `sensor` | W | Current system total battery discharging power (`type=106`) |
+| Internal Battery Charge Power | `sensor` | W | Host internal battery charging power (`type=2`) |
+| Internal Battery Discharge Power | `sensor` | W | Host internal battery discharging power (`type=2`) |
 | AC Socket Status | `sensor` | - | AC Socket status (1: normal, 0: abnormal) |
 | AC Socket Switch | `sensor` | - | AC Socket switch status (1:ON, 0: OFF) |
 
@@ -45,7 +47,9 @@
 | Grid Port Output Power | `sensor` | W | Grid port output power to grid/load |
 | Other Load Power | `sensor` | W | Other load power |
 | Max Feed-in Grid Power | `sensor` | W | Max feed-in grid power |
-| AC Socket Input Power | `sensor` | W | AC socket input power |
+| AC Socket Output Power | `sensor` | W | AC socket output power (`swEpsOutPw`) |
+| AC Socket Input Power | `sensor` | W | AC socket input power (`swEpsInPw`) |
+| AC Socket Power | `sensor` | W | Effective AC socket power (uses input if `swEpsInPw > 0`, else output) |
 
 #### 1.4 Cumulative Energy Statistics (Energy Dashboard supported)
 

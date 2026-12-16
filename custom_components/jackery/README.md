@@ -35,7 +35,8 @@
 #### 🔋 电池信息
 - **Battery SOC** (主包电池电量 `batSoc`) - 单位：%
 - **Average SOC** (主机+加电包平均电量 `soc`) - 单位：%
-- **Battery Charge Power / Energy** (电池充/放电功率与能量) - W / kWh
+- **Battery Charge / Discharge Power & Energy** (系统总电池充/放电功率与能量，`type=106`) - W / kWh
+- **Internal Battery Charge / Discharge Power** (主机内置单体电池充/放电功率，`type=2`) - W
 - **Battery Temperature** (电池温度) - 单位：°C
 - **Battery Count** (加电包数量)
 - **Battery to AC Socket / Grid Port Energy** (电池到 AC 口 / 并网口能量) - kWh
@@ -54,7 +55,8 @@
 - **Max Output Power** (最大并网输出功率) - 单位：W
 
 #### 🔌 EPS (离网输出)
-- **AC Socket Output / AC Socket Input Power** (EPS 输出 / 输入功率) - 单位：W
+- **AC Socket Output Power / AC Socket Input Power** (EPS 输出功率 `swEpsOutPw` / 输入功率 `swEpsInPw`) - 单位：W
+- **AC Socket Power** (EPS 综合功率 `calc_ac_socket_power`，`swEpsInPw > 0` 时取输入，否则取输出) - 单位：W
 - **AC Socket Status** (交流插座通讯状态 `swEpsState`)
 - **AC Socket Switch** (EPS 开关状态)
 
