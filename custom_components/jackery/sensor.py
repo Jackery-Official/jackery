@@ -300,6 +300,21 @@ def _subdevice_sn(item: dict[str, Any]) -> str | None:
     return item.get("deviceSn") or item.get("sn")
 
 
+def _is_subdevice_comm_offline(item: dict[str, Any] | None) -> bool:
+    """Return True when payload explicitly indicates sub-device offline (commState=0)."""
+    if not isinstance(item, dict):
+        return False
+    comm = item.get("commState")
+    if comm is None:
+        return False
+    if isinstance(comm, bool):
+        return not comm
+    try:
+        return int(float(comm)) == 0
+    except (TypeError, ValueError):
+        return False
+
+
 def is_ct_item_dev_type(dev_type: int | None) -> bool:
     """Check if devType belongs to CT/Meter family."""
     return dev_type in CT_ITEM_DEV_TYPES
@@ -1070,10 +1085,33 @@ class JackeryDataCoordinator:
         if sensor_id in self._sensors:
             del self._sensors[sensor_id]
 
-    def _record_subdevice_seen(self, sn: str | None) -> None:
-        """Record the timestamp when a sub-device was last seen in a message."""
-        if sn and sn != self._device_sn and sn != "system":
-            self._subdevice_last_seen[sn] = time.time()
+    def _find_subdevice_in_cache(self, sn: str) -> dict[str, Any] | None:
+        """Find a sub-device (plug or CT) entry in cache by SN."""
+        for key in ("plugs", "plug", "cts"):
+            items = self._data_cache.get(key)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if isinstance(item, dict) and _subdevice_sn(item) == sn:
+                    return item
+        return None
+
+    def _record_subdevice_seen(
+        self, sn: str | None, item: dict[str, Any] | None = None
+    ) -> None:
+        """Record the timestamp when a sub-device was last seen online.
+
+        If payload (or cached state when payload omits commState) explicitly reports
+        commState=0, do not refresh last_seen so SUBDEVICE_OFFLINE_TIMEOUT can trigger.
+        """
+        if not sn or sn == self._device_sn or sn == "system":
+            return
+        if isinstance(item, dict) and item.get("commState") is not None:
+            if _is_subdevice_comm_offline(item):
+                return
+        elif _is_subdevice_comm_offline(self._find_subdevice_in_cache(sn)):
+            return
+        self._subdevice_last_seen[sn] = time.time()
 
     async def async_start(self) -> None:
         """Start coordinator."""
@@ -1182,7 +1220,7 @@ class JackeryDataCoordinator:
                         self._merge_normalized_cache(body)
                     else:
                         # Find and update sub-device in cache
-                        self._record_subdevice_seen(device_sn_in_body)
+                        self._record_subdevice_seen(device_sn_in_body, body)
                         # Search in plugs and cts
                         for key in ["plugs", "plug", "cts"]:
                             items = self._data_cache.get(key)
@@ -1212,7 +1250,7 @@ class JackeryDataCoordinator:
 
                 # Type 102: Sub-device real-time updates (plug switchSta/outPw, CT power, etc)
                 elif msg_code == 102 and isinstance(body, dict):
-                    self._record_subdevice_seen(_subdevice_sn(body))
+                    self._record_subdevice_seen(_subdevice_sn(body), body)
                     if not _merge_subdevice_arrays_into_cache(self._data_cache, body, self._device_sn):
                         _merge_subdevice_point_update(
                             self._data_cache, body, self._device_sn
@@ -1221,7 +1259,7 @@ class JackeryDataCoordinator:
                     for key in ("plugs", "plug", "cts"):
                         for item in (body.get(key) or []):
                             if isinstance(item, dict):
-                                self._record_subdevice_seen(_subdevice_sn(item))
+                                self._record_subdevice_seen(_subdevice_sn(item), item)
 
                 # Type 101: Sub-device full data
                 elif msg_code == 101 and isinstance(body, dict):
@@ -1243,7 +1281,7 @@ class JackeryDataCoordinator:
                             sn = _subdevice_sn(item)
                             if sn and sn == self._device_sn:
                                 continue
-                            self._record_subdevice_seen(sn)
+                            self._record_subdevice_seen(sn, item)
                             entry = dict(item)
                             if entry.get("devType") is None:
                                 entry["devType"] = 6
@@ -1257,7 +1295,7 @@ class JackeryDataCoordinator:
                             sn = _subdevice_sn(item)
                             if sn and sn == self._device_sn:
                                 continue
-                            self._record_subdevice_seen(sn)
+                            self._record_subdevice_seen(sn, item)
                             ct_items.append(dict(item))
 
                     existing_plugs = [
@@ -1362,12 +1400,12 @@ class JackeryDataCoordinator:
 
                 # Type 25 or other payloads (host fields + optional sub-device arrays/updates)
                 elif isinstance(body, dict) and body:
-                    self._record_subdevice_seen(_subdevice_sn(body))
+                    self._record_subdevice_seen(_subdevice_sn(body), body)
                     # Check arrays in body
                     for key in ("plugs", "plug", "cts"):
                         for item in (body.get(key) or []):
                             if isinstance(item, dict):
-                                self._record_subdevice_seen(_subdevice_sn(item))
+                                self._record_subdevice_seen(_subdevice_sn(item), item)
 
                     sub_updated = _merge_subdevice_arrays_into_cache(
                         self._data_cache, body, self._device_sn
@@ -1462,7 +1500,8 @@ class JackeryDataCoordinator:
                     sensor_group,
                 )
                 self._known_plugs.add(sn)
-                self._subdevice_last_seen[sn] = now # Mark as seen now
+                if not _is_subdevice_comm_offline(item):
+                    self._subdevice_last_seen[sn] = now  # Mark as seen now only if online
 
                 if hasattr(self, "config_entry_id"):
                     group_config = SUBDEVICE_SENSORS.get(sensor_group, {})
