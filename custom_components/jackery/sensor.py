@@ -1235,7 +1235,7 @@ class JackeryDataCoordinator:
 
                 # Merge logic
                 # Type 23: Statistical/Energy Data
-                if msg_code == 23 and isinstance(body, dict):
+                if msg_code == 23 and isinstance(body, dict) and body:
                     device_sn_in_body = body.get("deviceSn")
                     # Host statistics: deviceSn missing, matches host SN, or is "system"
                     # (Bugfix: previously only checked "system", causing host energy data loss).
@@ -1258,7 +1258,7 @@ class JackeryDataCoordinator:
                                         break
 
                 # Type 106: Grid-tied system full attributes (response to type=105)
-                elif msg_code == 106 and isinstance(body, dict):
+                elif msg_code == 106 and isinstance(body, dict) and body:
                     _LOGGER.info(
                         "Received type 106 system full data for %s (%d fields)",
                         self._device_sn,
@@ -1267,7 +1267,7 @@ class JackeryDataCoordinator:
                     self._merge_normalized_cache(body)
 
                 # Type 107: Grid-tied system incremental updates (soc, workMode)
-                elif msg_code == 107 and isinstance(body, dict):
+                elif msg_code == 107 and isinstance(body, dict) and body:
                     _LOGGER.debug(
                         "Received type 107 incremental update for %s: %s",
                         self._device_sn,
@@ -1276,7 +1276,7 @@ class JackeryDataCoordinator:
                     self._merge_normalized_cache(body)
 
                 # Type 102: Sub-device real-time updates (plug switchSta/outPw, CT power, etc)
-                elif msg_code == 102 and isinstance(body, dict):
+                elif msg_code == 102 and isinstance(body, dict) and body:
                     self._record_subdevice_seen(_subdevice_sn(body), body)
                     if not _merge_subdevice_arrays_into_cache(self._data_cache, body, self._device_sn):
                         _merge_subdevice_point_update(
@@ -1289,7 +1289,7 @@ class JackeryDataCoordinator:
                                 self._record_subdevice_seen(_subdevice_sn(item), item)
 
                 # Type 101: Sub-device full data
-                elif msg_code == 101 and isinstance(body, dict):
+                elif msg_code == 101 and isinstance(body, dict) and body:
                     body_query_devtype = body.get("devType")
                     raw_plugs = (
                         body.get("plug")
