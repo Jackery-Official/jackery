@@ -1048,6 +1048,8 @@ class JackeryDataCoordinator:
         self._sensors = {}  # {sensor_id: entity}
         self._data_task = None
         self._subscribed = False
+        self._unsub_mqtt: list[Callable[[], None]] = []
+        self._stopped = False
         self._last_update_time = time.time()
 
         self._known_plugs = set() # Set of known plug SNs
@@ -1118,27 +1120,32 @@ class JackeryDataCoordinator:
         if self._subscribed:
             return
 
+        self._stopped = False
         try:
             # Subscribe to status topic (wildcard) for discovery and data
             @callback
             def message_received(msg):
                 self._handle_message(msg)
 
-            await ha_mqtt.async_subscribe(
+            unsub_status = await ha_mqtt.async_subscribe(
                 self.hass,
                 self._topic_status_wildcard,
                 message_received,
                 1
             )
+            if callable(unsub_status):
+                self._unsub_mqtt.append(unsub_status)
             _LOGGER.info(f"Coordinator subscribed to: {self._topic_status_wildcard}")
 
             # Subscribe to event topic for sub-device data (Type 101)
-            await ha_mqtt.async_subscribe(
+            unsub_event = await ha_mqtt.async_subscribe(
                 self.hass,
                 self._topic_event_wildcard,
                 message_received,
                 1
             )
+            if callable(unsub_event):
+                self._unsub_mqtt.append(unsub_event)
             _LOGGER.info(f"Coordinator subscribed to: {self._topic_event_wildcard}")
 
             self._subscribed = True
@@ -1147,10 +1154,28 @@ class JackeryDataCoordinator:
             self._data_task = asyncio.create_task(self._periodic_data_request())
 
         except Exception as e:
+            for unsub in self._unsub_mqtt:
+                try:
+                    unsub()
+                except Exception:
+                    pass
+            self._unsub_mqtt.clear()
+            self._subscribed = False
             _LOGGER.error(f"Failed to start coordinator: {e}")
 
     async def async_stop(self) -> None:
         """Stop coordinator."""
+        self._stopped = True
+        for unsub in self._unsub_mqtt:
+            try:
+                unsub()
+            except Exception as e:
+                _LOGGER.debug(f"Error unsubscribing MQTT topic: {e}")
+        self._unsub_mqtt.clear()
+        self._subscribed = False
+        self.add_entities_callback = None
+        self.add_switch_entities_callback = None
+
         if self._data_task and not self._data_task.done():
             self._data_task.cancel()
             try:
@@ -1161,6 +1186,8 @@ class JackeryDataCoordinator:
 
     def _handle_message(self, msg) -> None:
         """Handle received MQTT message."""
+        if self._stopped:
+            return
         try:
             topic = msg.topic
             payload = msg.payload
