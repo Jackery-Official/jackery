@@ -2225,6 +2225,12 @@ class JackerySensor(RestoreSensor):
         """Receive data from coordinator."""
         json_key = self._config.get("json_key")
         if not json_key or json_key not in data:
+            if (
+                not getattr(self, "_attr_available", True)
+                and getattr(self, "_attr_native_value", None) is not None
+            ):
+                self._attr_available = True
+                self.async_write_ha_state()
             return
 
         value = data[json_key]
