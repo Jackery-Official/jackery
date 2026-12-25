@@ -11,3 +11,8 @@ wheels/
 .DS_Store
 /docs/
 /.cursor/
+/.idea/
+/doc/.plan.md
+/doc/
+/CONTEXT.md
+/.github/
