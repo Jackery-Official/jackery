@@ -1,5 +1,6 @@
 """Jackery Sensor Platform."""
 import asyncio
+import inspect
 import json
 import logging
 import random
@@ -9,8 +10,8 @@ from typing import Any, Callable
 
 from homeassistant.components import mqtt as ha_mqtt
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
-    SensorEntity,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -26,9 +27,12 @@ _LOGGER = logging.getLogger(__name__)
 
 # Constants
 REQUEST_INTERVAL = 5  # Data request interval (seconds), Phase 2 requires 5s
-OFFLINE_TIMEOUT = 60  # Offline timeout (seconds), mark as Unavailable if no report received
-# Prompt for re-auth if no response received within this duration after setup
-REAUTH_HINT_TIMEOUT = 120
+HOST_OFFLINE_TIMEOUT = 300  # Host offline timeout (seconds), mark as Unavailable if no valid data received
+DATA_STALE_TIMEOUT = 60  # Host data stale threshold (seconds), keep last value with data_stale=True
+SUBDEVICE_OFFLINE_TIMEOUT = 300  # Sub-device independent offline timeout (seconds)
+OFFLINE_TIMEOUT = HOST_OFFLINE_TIMEOUT  # Backward-compatible alias
+# Log a one-time diagnostic warning if no response received within this duration after setup (never triggers reauth)
+NO_RESPONSE_WARN_TIMEOUT = 120
 
 # Host operation status mapping (stat field)
 DEVICE_STATUS_MAP = {
@@ -311,6 +315,21 @@ def _battery_entry(item: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+def _is_subdevice_comm_offline(item: dict[str, Any] | None) -> bool:
+    """Return True when payload explicitly indicates sub-device offline (commState=0)."""
+    if not isinstance(item, dict):
+        return False
+    comm = item.get("commState")
+    if comm is None:
+        return False
+    if isinstance(comm, bool):
+        return not comm
+    try:
+        return int(float(comm)) == 0
+    except (TypeError, ValueError):
+        return False
+
+
 def is_ct_item_dev_type(dev_type: int | None) -> bool:
     """Check if devType belongs to CT/Meter family."""
     return dev_type in CT_ITEM_DEV_TYPES
@@ -483,6 +502,7 @@ SENSORS = {
     "device_status": {
         "json_key": "stat",
         "name": "Status",
+        "translation_key": "device_status",
         "unit": None,
         "icon": "mdi:state-machine",
         "device_class": SensorDeviceClass.ENUM,
@@ -501,6 +521,7 @@ SENSORS = {
     "ongrid_status": {
         "json_key": "ongridStat",
         "name": "OnGrid Status",
+        "translation_key": "ongrid_status",
         "unit": None,
         "icon": "mdi:transmission-tower",
         "device_class": SensorDeviceClass.ENUM,
@@ -511,6 +532,7 @@ SENSORS = {
     "ct_status": {
         "json_key": "ctStat",
         "name": "CT Status",
+        "translation_key": "ct_status",
         "unit": None,
         "icon": "mdi:current-ac",
         "device_class": SensorDeviceClass.ENUM,
@@ -521,6 +543,7 @@ SENSORS = {
     "grid_meter_link": {
         "json_key": "gridSate",
         "name": "Grid Meter Link",
+        "translation_key": "grid_meter_link",
         "unit": None,
         "icon": "mdi:lan-connect",
         "device_class": SensorDeviceClass.ENUM,
@@ -572,6 +595,22 @@ SENSORS = {
     "battery_discharge_power": {
         "json_key": "batOutPw",
         "name": "Battery Discharge Power",
+        "unit": UnitOfPower.WATT,
+        "icon": "mdi:battery-minus",
+        "device_class": SensorDeviceClass.POWER,
+        "state_class": SensorStateClass.MEASUREMENT,
+    },
+    "internal_battery_charge_power": {
+        "json_key": "internalBatInPw",
+        "name": "Internal Battery Charge Power",
+        "unit": UnitOfPower.WATT,
+        "icon": "mdi:battery-charging",
+        "device_class": SensorDeviceClass.POWER,
+        "state_class": SensorStateClass.MEASUREMENT,
+    },
+    "internal_battery_discharge_power": {
+        "json_key": "internalBatOutPw",
+        "name": "Internal Battery Discharge Power",
         "unit": UnitOfPower.WATT,
         "icon": "mdi:battery-minus",
         "device_class": SensorDeviceClass.POWER,
@@ -745,22 +784,22 @@ SENSORS = {
     },
 
     # EPS / AC Socket (App logic: use input if swEpsInPw > 0, else output)
-    # "eps_output_power": {
-    #     "json_key": "calc_ac_socket_power",
-    #     "name": "AC Socket Power",
-    #     "unit": UnitOfPower.WATT,
-    #     "icon": "mdi:power-plug",
-    #     "device_class": SensorDeviceClass.POWER,
-    #     "state_class": SensorStateClass.MEASUREMENT,
-    # },
-    # "ac_socket_power": {
-    #     "json_key": "calc_ac_socket_power",
-    #     "name": "AC Socket Power (Calc)",
-    #     "unit": UnitOfPower.WATT,
-    #     "icon": "mdi:power-plug",
-    #     "device_class": SensorDeviceClass.POWER,
-    #     "state_class": SensorStateClass.MEASUREMENT,
-    # },
+    "eps_output_power": {
+        "json_key": "swEpsOutPw",
+        "name": "AC Socket Output Power",
+        "unit": UnitOfPower.WATT,
+        "icon": "mdi:power-plug",
+        "device_class": SensorDeviceClass.POWER,
+        "state_class": SensorStateClass.MEASUREMENT,
+    },
+    "ac_socket_power": {
+        "json_key": "calc_ac_socket_power",
+        "name": "AC Socket Power",
+        "unit": UnitOfPower.WATT,
+        "icon": "mdi:power-plug",
+        "device_class": SensorDeviceClass.POWER,
+        "state_class": SensorStateClass.MEASUREMENT,
+    },
     "eps_output_energy": {
         "json_key": "outEpsEgy",
         "name": "AC Socket Output Energy",
@@ -1167,6 +1206,8 @@ class JackeryDataCoordinator:
         self._sensors = {}  # {sensor_id: entity}
         self._data_task = None
         self._subscribed = False
+        self._unsub_mqtt: list[Callable[[], None]] = []
+        self._stopped = False
         self._last_update_time = time.time()
 
         self._known_plugs = set() # Set of known plug SNs
@@ -1175,10 +1216,13 @@ class JackeryDataCoordinator:
         self._soft_ver = None     # Firmware bundle version (softver)
         self._reauth_started = False  # Prevent redundant Token re-auth triggers
         self._ever_received = False   # Whether any valid message for this host was received since start
+        self._no_response_warned = False  # Prevent repeated no-response diagnostic warnings
+        self._is_stale = False        # Whether host data has exceeded DATA_STALE_TIMEOUT
+        self._via_device_id_supported: bool | None = None  # Cached HA via_device_id capability
         self._start_time = time.time()
         self.add_entities_callback = None # Callback to add new entities
         self.add_switch_entities_callback = None # Callback to add new switch entities
-        self._data_cache = {} # Cache for merged data from status and events
+        self._data_cache = {"plugs": [], "plug": [], "cts": []}  # Cache for merged data from status and events
 
         # Topic patterns
         # Phase 2: Use independent MQTT topics for each host.
@@ -1201,37 +1245,65 @@ class JackeryDataCoordinator:
         if sensor_id in self._sensors:
             del self._sensors[sensor_id]
 
-    def _record_subdevice_seen(self, sn: str | None) -> None:
-        """Record the timestamp when a sub-device was last seen in a message."""
-        if sn and sn != self._device_sn and sn != "system":
-            self._subdevice_last_seen[sn] = time.time()
+    def _find_subdevice_in_cache(self, sn: str) -> dict[str, Any] | None:
+        """Find a sub-device (plug or CT) entry in cache by SN."""
+        for key in ("plugs", "plug", "cts"):
+            items = self._data_cache.get(key)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if isinstance(item, dict) and _subdevice_sn(item) == sn:
+                    return item
+        return None
+
+    def _record_subdevice_seen(
+        self, sn: str | None, item: dict[str, Any] | None = None
+    ) -> None:
+        """Record the timestamp when a sub-device was last seen online.
+
+        If payload (or cached state when payload omits commState) explicitly reports
+        commState=0, do not refresh last_seen so SUBDEVICE_OFFLINE_TIMEOUT can trigger.
+        """
+        if not sn or sn == self._device_sn or sn == "system":
+            return
+        if isinstance(item, dict) and item.get("commState") is not None:
+            if _is_subdevice_comm_offline(item):
+                return
+        elif _is_subdevice_comm_offline(self._find_subdevice_in_cache(sn)):
+            return
+        self._subdevice_last_seen[sn] = time.time()
 
     async def async_start(self) -> None:
         """Start coordinator."""
         if self._subscribed:
             return
 
+        self._stopped = False
         try:
             # Subscribe to status topic (wildcard) for discovery and data
             @callback
             def message_received(msg):
                 self._handle_message(msg)
 
-            await ha_mqtt.async_subscribe(
+            unsub_status = await ha_mqtt.async_subscribe(
                 self.hass,
                 self._topic_status_wildcard,
                 message_received,
                 1
             )
+            if callable(unsub_status):
+                self._unsub_mqtt.append(unsub_status)
             _LOGGER.info(f"Coordinator subscribed to: {self._topic_status_wildcard}")
 
             # Subscribe to event topic for sub-device data (Type 101)
-            await ha_mqtt.async_subscribe(
+            unsub_event = await ha_mqtt.async_subscribe(
                 self.hass,
                 self._topic_event_wildcard,
                 message_received,
                 1
             )
+            if callable(unsub_event):
+                self._unsub_mqtt.append(unsub_event)
             _LOGGER.info(f"Coordinator subscribed to: {self._topic_event_wildcard}")
 
             self._subscribed = True
@@ -1240,10 +1312,28 @@ class JackeryDataCoordinator:
             self._data_task = asyncio.create_task(self._periodic_data_request())
 
         except Exception as e:
+            for unsub in self._unsub_mqtt:
+                try:
+                    unsub()
+                except Exception:
+                    pass
+            self._unsub_mqtt.clear()
+            self._subscribed = False
             _LOGGER.error(f"Failed to start coordinator: {e}")
 
     async def async_stop(self) -> None:
         """Stop coordinator."""
+        self._stopped = True
+        for unsub in self._unsub_mqtt:
+            try:
+                unsub()
+            except Exception as e:
+                _LOGGER.debug(f"Error unsubscribing MQTT topic: {e}")
+        self._unsub_mqtt.clear()
+        self._subscribed = False
+        self.add_entities_callback = None
+        self.add_switch_entities_callback = None
+
         if self._data_task and not self._data_task.done():
             self._data_task.cancel()
             try:
@@ -1254,6 +1344,8 @@ class JackeryDataCoordinator:
 
     def _handle_message(self, msg) -> None:
         """Handle received MQTT message."""
+        if self._stopped:
+            return
         try:
             topic = msg.topic
             payload = msg.payload
@@ -1272,10 +1364,6 @@ class JackeryDataCoordinator:
                     # Task isolation: only handle messages for this host to prevent data contamination.
                     _LOGGER.debug(f"Ignoring data from another device: {sn}")
                     return
-
-            # Only update heartbeat for this host's messages to ensure accurate offline detection.
-            self._last_update_time = time.time()
-            self._ever_received = True
 
             # Parse Payload
             try:
@@ -1305,7 +1393,7 @@ class JackeryDataCoordinator:
 
                 # Merge logic
                 # Type 23: Statistical/Energy Data
-                if msg_code == 23 and isinstance(body, dict):
+                if msg_code == 23 and isinstance(body, dict) and body:
                     device_sn_in_body = body.get("deviceSn")
                     # Host statistics: deviceSn missing, matches host SN, or is "system"
                     # (Bugfix: previously only checked "system", causing host energy data loss).
@@ -1317,7 +1405,7 @@ class JackeryDataCoordinator:
                         self._merge_normalized_cache(body)
                     else:
                         # Find and update sub-device in cache
-                        self._record_subdevice_seen(device_sn_in_body)
+                        self._record_subdevice_seen(device_sn_in_body, body)
                         # Search in plugs and cts
                         for key in ["plugs", "plug", "cts", "batteries"]:
                             items = self._data_cache.get(key)
@@ -1328,7 +1416,7 @@ class JackeryDataCoordinator:
                                         break
 
                 # Type 106: Grid-tied system full attributes (response to type=105)
-                elif msg_code == 106 and isinstance(body, dict):
+                elif msg_code == 106 and isinstance(body, dict) and body:
                     _LOGGER.info(
                         "Received type 106 system full data for %s (%d fields)",
                         self._device_sn,
@@ -1337,7 +1425,7 @@ class JackeryDataCoordinator:
                     self._merge_normalized_cache(body)
 
                 # Type 107: Grid-tied system incremental updates (soc, workMode)
-                elif msg_code == 107 and isinstance(body, dict):
+                elif msg_code == 107 and isinstance(body, dict) and body:
                     _LOGGER.debug(
                         "Received type 107 incremental update for %s: %s",
                         self._device_sn,
@@ -1346,8 +1434,8 @@ class JackeryDataCoordinator:
                     self._merge_normalized_cache(body)
 
                 # Type 102: Sub-device real-time updates (plug switchSta/outPw, CT power, etc)
-                elif msg_code == 102 and isinstance(body, dict):
-                    self._record_subdevice_seen(_subdevice_sn(body))
+                elif msg_code == 102 and isinstance(body, dict) and body:
+                    self._record_subdevice_seen(_subdevice_sn(body), body)
                     if not _merge_subdevice_arrays_into_cache(self._data_cache, body, self._device_sn):
                         _merge_subdevice_point_update(
                             self._data_cache, body, self._device_sn
@@ -1356,10 +1444,10 @@ class JackeryDataCoordinator:
                     for key in ("plugs", "plug", "cts", "batteryPacks", "batteries"):
                         for item in (body.get(key) or []):
                             if isinstance(item, dict):
-                                self._record_subdevice_seen(_subdevice_sn(item))
+                                self._record_subdevice_seen(_subdevice_sn(item), item)
 
                 # Type 101: Sub-device full data
-                elif msg_code == 101 and isinstance(body, dict):
+                elif msg_code == 101 and isinstance(body, dict) and body:
                     body_query_devtype = body.get("devType")
                     raw_plugs = (
                         body.get("plug")
@@ -1384,7 +1472,7 @@ class JackeryDataCoordinator:
                             sn = _subdevice_sn(item)
                             if sn and sn == self._device_sn:
                                 continue
-                            self._record_subdevice_seen(sn)
+                            self._record_subdevice_seen(sn, item)
                             entry = dict(item)
                             if entry.get("devType") is None:
                                 entry["devType"] = 6
@@ -1398,7 +1486,7 @@ class JackeryDataCoordinator:
                             sn = _subdevice_sn(item)
                             if sn and sn == self._device_sn:
                                 continue
-                            self._record_subdevice_seen(sn)
+                            self._record_subdevice_seen(sn, item)
                             ct_items.append(dict(item))
 
                     battery_items: list[dict[str, Any]] = []
@@ -1434,13 +1522,12 @@ class JackeryDataCoordinator:
 
                     # Phase 2: Support sub-device removal.
                     # Replace cache list for specific devType when receiving type=101 full report, instead of simple merge.
+                    self._data_cache.setdefault("plugs", [])
+                    self._data_cache.setdefault("cts", [])
+
                     if body_query_devtype == 1:
                         # Replace battery pack list
                         self._data_cache["batteries"] = battery_items
-                        # The shared tail below mirrors "plugs" and logs both list lengths,
-                        # so keep both keys present for hosts that only report battery packs.
-                        self._data_cache.setdefault("plugs", [])
-                        self._data_cache.setdefault("cts", [])
 
                         reported_batteries = {
                             _subdevice_sn(b) for b in battery_items if _subdevice_sn(b)
@@ -1482,13 +1569,13 @@ class JackeryDataCoordinator:
                             self._data_cache.get("batteries"), battery_items
                         )
 
-                    self._data_cache["plug"] = self._data_cache["plugs"]
+                    self._data_cache["plug"] = self._data_cache.get("plugs", [])
 
                     _LOGGER.info(
                         "type=101 body.devType=%s (query category): plugs=%d cts=%d batteries=%d",
                         body_query_devtype,
-                        len(self._data_cache["plugs"]),
-                        len(self._data_cache["cts"]),
+                        len(self._data_cache.get("plugs", [])),
+                        len(self._data_cache.get("cts", [])),
                         len(self._data_cache.get("batteries") or []),
                     )
                     for item in plug_items:
@@ -1524,15 +1611,28 @@ class JackeryDataCoordinator:
                             self._device_sn,
                         )
                         self._trigger_reauth("device reported token mismatch (123/401)")
+                    return
+
+                # Type 2: Host settings & internal battery telemetry.
+                # Rename internal battery batInPw/batOutPw so it does not overwrite type=106 system stack power.
+                elif msg_code == 2 and isinstance(body, dict) and body:
+                    type2_body = {
+                        k: v for k, v in body.items() if k not in ("deviceSn", "sn")
+                    }
+                    if "batInPw" in type2_body:
+                        type2_body["internalBatInPw"] = type2_body.pop("batInPw")
+                    if "batOutPw" in type2_body:
+                        type2_body["internalBatOutPw"] = type2_body.pop("batOutPw")
+                    self._merge_normalized_cache(type2_body)
 
                 # Type 25 or other payloads (host fields + optional sub-device arrays/updates)
                 elif isinstance(body, dict) and body:
-                    self._record_subdevice_seen(_subdevice_sn(body))
+                    self._record_subdevice_seen(_subdevice_sn(body), body)
                     # Check arrays in body
                     for key in ("plugs", "plug", "cts", "batteryPacks", "batteries"):
                         for item in (body.get(key) or []):
                             if isinstance(item, dict):
-                                self._record_subdevice_seen(_subdevice_sn(item))
+                                self._record_subdevice_seen(_subdevice_sn(item), item)
 
                     sub_updated = _merge_subdevice_arrays_into_cache(
                         self._data_cache, body, self._device_sn
@@ -1562,6 +1662,8 @@ class JackeryDataCoordinator:
                         self._merge_normalized_cache(main_body)
                     elif not sub_updated and not point_updated:
                         self._merge_normalized_cache(body)
+                else:
+                    return
 
             except json.JSONDecodeError:
                 _LOGGER.warning(f"Invalid JSON payload on {topic}")
@@ -1576,6 +1678,11 @@ class JackeryDataCoordinator:
 
             self._distribute_data(self._data_cache)
 
+            # Update host heartbeat only after parsing and entity distribution succeed
+            self._last_update_time = time.time()
+            self._ever_received = True
+            self._is_stale = False
+
         except Exception as e:
             _LOGGER.error(f"Error handling message: {e}")
 
@@ -1587,10 +1694,10 @@ class JackeryDataCoordinator:
         # 1. Update availability for all known sub-devices
         for sn in list(self._known_plugs):
             last_seen = self._subdevice_last_seen.get(sn, 0)
-            is_available = (now - last_seen) <= OFFLINE_TIMEOUT
+            is_available = (now - last_seen) <= SUBDEVICE_OFFLINE_TIMEOUT
             
             # Special case: if we just started, give it some grace period if we haven't seen it yet
-            if last_seen == 0 and (now - self._start_time) < OFFLINE_TIMEOUT:
+            if last_seen == 0 and (now - self._start_time) < SUBDEVICE_OFFLINE_TIMEOUT:
                 is_available = True
 
             self._set_subdevice_available(sn, is_available)
@@ -1623,7 +1730,8 @@ class JackeryDataCoordinator:
                     sensor_group,
                 )
                 self._known_plugs.add(sn)
-                self._subdevice_last_seen[sn] = now # Mark as seen now
+                if not _is_subdevice_comm_offline(item):
+                    self._subdevice_last_seen[sn] = now  # Mark as seen now only if online
 
                 if hasattr(self, "config_entry_id"):
                     group_config = SUBDEVICE_SENSORS.get(sensor_group, {})
@@ -1783,18 +1891,71 @@ class JackeryDataCoordinator:
         if changed:
             self._update_device_registry()
 
+    def _get_device_entry(
+        self, identifier: tuple[str, str], config_entry_id: str | None = None
+    ) -> Any:
+        """Look up a DeviceEntry using HA 2026.8+ scoped API with fallback for older HA."""
+        dev_reg = dr.async_get(self.hass)
+        entry_id = config_entry_id or getattr(self, "config_entry_id", None)
+        if hasattr(dev_reg, "async_get_device_by_identifier") and entry_id:
+            try:
+                return dev_reg.async_get_device_by_identifier(
+                    identifier, config_entry_id=entry_id
+                )
+            except TypeError:
+                try:
+                    return dev_reg.async_get_device_by_identifier(entry_id, identifier)
+                except TypeError:
+                    pass
+        if entry_id and hasattr(dr, "async_entries_for_config_entry"):
+            for dev in dr.async_entries_for_config_entry(dev_reg, entry_id):
+                if identifier in dev.identifiers:
+                    return dev
+            return None
+        return dev_reg.async_get_device(identifiers={identifier})
+
+    def _supports_via_device_id(self, dev_reg: Any) -> bool:
+        """Check whether the running Home Assistant version supports via_device_id."""
+        if self._via_device_id_supported is None:
+            try:
+                params = inspect.signature(dev_reg.async_get_or_create).parameters
+                self._via_device_id_supported = "via_device_id" in params
+            except (TypeError, ValueError):
+                self._via_device_id_supported = hasattr(
+                    dev_reg, "async_get_device_by_identifier"
+                )
+        return self._via_device_id_supported
+
+    def get_subdevice_via_info(self, config_entry_id: str) -> dict[str, Any]:
+        """Return via_device_id (HA 2026.8+) or legacy via_device for sub-device DeviceInfo."""
+        dev_reg = dr.async_get(self.hass)
+        host_sn = self._device_sn
+        if self._supports_via_device_id(dev_reg):
+            host_device = None
+            if host_sn:
+                host_device = self._get_device_entry((DOMAIN, host_sn), config_entry_id)
+            if host_device is None and config_entry_id:
+                host_device = self._get_device_entry(
+                    (DOMAIN, config_entry_id), config_entry_id
+                )
+            if host_device is not None:
+                return {"via_device_id": host_device.id}
+            return {}
+        return {
+            "via_device": (DOMAIN, host_sn) if host_sn else (DOMAIN, config_entry_id)
+        }
+
     def _update_device_registry(self) -> None:
         """Dynamically update HA device model and firmware version based on deviceType/softver."""
         if not self._device_sn:
             return
         dev_reg = dr.async_get(self.hass)
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, self._device_sn)})
-        if device is None:
+        entry_id = getattr(self, "config_entry_id", None)
+        device = self._get_device_entry((DOMAIN, self._device_sn), entry_id)
+        if device is None and entry_id:
             # Fallback to config_entry_id if not found by SN yet (e.g. during migration)
-            entry_id = getattr(self, "config_entry_id", None)
-            if entry_id:
-                device = dev_reg.async_get_device(identifiers={(DOMAIN, entry_id)})
-        
+            device = self._get_device_entry((DOMAIN, entry_id), entry_id)
+
         if device is None:
             return
 
@@ -1814,15 +1975,13 @@ class JackeryDataCoordinator:
     def _trigger_reauth(self, reason: str = "") -> None:
         """Trigger HA integration page "Reauthentication Required".
 
-        Note: Device does not respond when Token is rejected (confirmed by vendor).
-        Cannot determine auth failure from a single message. Using heuristic: if no response
-        received for a long time after setup, Token is likely invalid (or SN is wrong).
+        Only invoked on explicit device authentication failure (type=123, errorCode=401).
         """
         if self._reauth_started:
             return
         self._reauth_started = True
         _LOGGER.error(
-            "Device %s never responded since setup, possible Token rejection. %s",
+            "Authentication failed for device %s, triggering re-authentication. %s",
             self._device_sn,
             reason,
         )
@@ -2028,7 +2187,7 @@ class JackeryDataCoordinator:
         """Remove unbound sub-device and its entities from Home Assistant."""
         dev_reg = dr.async_get(self.hass)
         # Identifiers must match JackerySubDeviceSensor definition
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, f"sub_{self._device_sn}_{sn}")})
+        device = self._get_device_entry((DOMAIN, f"sub_{self._device_sn}_{sn}"))
 
         if device:
             dev_reg.async_remove_device(device.id)
@@ -2057,19 +2216,38 @@ class JackeryDataCoordinator:
 
         while True:
             try:
-                if time.time() - self._last_update_time > OFFLINE_TIMEOUT:
+                elapsed = time.time() - self._last_update_time
+                if elapsed > HOST_OFFLINE_TIMEOUT:
                     self._mark_all_offline()
                 else:
+                    if elapsed > DATA_STALE_TIMEOUT and not self._is_stale:
+                        self._is_stale = True
+                        _LOGGER.warning(
+                            "Host %s data is stale (%ds since last update); keeping last values until %ds timeout",
+                            self._device_sn,
+                            int(elapsed),
+                            HOST_OFFLINE_TIMEOUT,
+                        )
+                        for entity in self._sensors.values():
+                            if isinstance(entity, JackerySensor) and entity.available:
+                                entity.async_write_ha_state()
                     # Host is online, but check sub-device independent timeouts
                     self._check_for_new_plugs(self._data_cache)
 
-                # 启发式：配置后持续轮询却长时间从未收到任何响应 → 极可能 Token 无效
+                # 超过 120 秒仍未收到首包时仅记录一次性诊断告警，不误触发 Reauth
                 if (
                     not self._ever_received
+                    and not self._no_response_warned
                     and self._device_sn
-                    and time.time() - self._start_time > REAUTH_HINT_TIMEOUT
+                    and time.time() - self._start_time > NO_RESPONSE_WARN_TIMEOUT
                 ):
-                    self._trigger_reauth("no response within reauth hint window")
+                    self._no_response_warned = True
+                    _LOGGER.warning(
+                        "No MQTT data received for device %s within %ds after setup. "
+                        "Please check device network connectivity, MQTT broker settings, or local Token.",
+                        self._device_sn,
+                        NO_RESPONSE_WARN_TIMEOUT,
+                    )
 
                 if not self._device_sn:
                     _LOGGER.debug("Waiting for device SN discovery...")
@@ -2192,7 +2370,7 @@ async def async_setup_entry(
     await coordinator.async_start()
 
 
-class JackerySensor(SensorEntity):
+class JackerySensor(RestoreSensor):
     """Jackery Sensor."""
     # ... (Existing JackerySensor Code) ...
     def __init__(
@@ -2213,6 +2391,8 @@ class JackerySensor(SensorEntity):
         self._attr_state_class = self._config["state_class"]
         if self._config.get("options") is not None:
             self._attr_options = self._config["options"]
+        if self._config.get("translation_key") is not None:
+            self._attr_translation_key = self._config["translation_key"]
 
         device_sn = getattr(coordinator, "_device_sn", None)
         self._attr_unique_id = f"jackery_{device_sn}_{sensor_id}" if device_sn else f"jackery_{sensor_id}"
@@ -2233,6 +2413,13 @@ class JackerySensor(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (
+            self._attr_state_class in (SensorStateClass.TOTAL, SensorStateClass.TOTAL_INCREASING)
+            and getattr(self, "_attr_native_value", None) is None
+        ):
+            last_sensor_data = await self.async_get_last_sensor_data()
+            if last_sensor_data is not None and last_sensor_data.native_value is not None:
+                self._attr_native_value = last_sensor_data.native_value
         self._coordinator.register_sensor(self._sensor_id, self)
 
     async def async_will_remove_from_hass(self) -> None:
@@ -2243,6 +2430,12 @@ class JackerySensor(SensorEntity):
         """Receive data from coordinator."""
         json_key = self._config.get("json_key")
         if not json_key or json_key not in data:
+            if (
+                not getattr(self, "_attr_available", True)
+                and getattr(self, "_attr_native_value", None) is not None
+            ):
+                self._attr_available = True
+                self.async_write_ha_state()
             return
 
         value = data[json_key]
@@ -2296,6 +2489,10 @@ class JackerySensor(SensorEntity):
         attrs: dict[str, Any] = {
             "device_sn": self._coordinator._device_sn,
             "raw_key": self._config.get("json_key"),
+            "data_stale": (
+                self._coordinator._is_stale
+                or (time.time() - self._coordinator._last_update_time) > DATA_STALE_TIMEOUT
+            ),
         }
         # funcEnable bit decoding for troubleshooting
         if self._sensor_id == "func_enable":
@@ -2312,7 +2509,7 @@ class JackerySensor(SensorEntity):
         return attrs
 
 
-class JackerySubDeviceSensor(SensorEntity):
+class JackerySubDeviceSensor(RestoreSensor):
     """Jackery Smart Plug / CT Sub-device Sensor."""
 
     def __init__(
@@ -2331,6 +2528,7 @@ class JackerySubDeviceSensor(SensorEntity):
         self._sensor_key = sensor_key
         self._sensor_config = sensor_config
         self._coordinator = coordinator
+        self._config_entry_id = config_entry_id
         self._sensor_group = sensor_group
 
         device_name = SUBDEVICE_GROUP_DEVICE_NAME.get(sensor_group, "Plug")
@@ -2349,12 +2547,19 @@ class JackerySubDeviceSensor(SensorEntity):
         self._attr_unique_id = f"jackery_{host_sn}_{device_name.lower()}_{plug_sn}_{safe_key}"
         self._attr_has_entity_name = True
 
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, f"sub_{host_sn}_{plug_sn}")}, 
-            "via_device": (DOMAIN, host_sn) if host_sn else (DOMAIN, config_entry_id),
+        self._base_device_info = {
+            "identifiers": {(DOMAIN, f"sub_{host_sn}_{plug_sn}")},
             "name": f"Jackery {host_sn} {device_name} {plug_sn}" if host_sn else f"Jackery {device_name} {plug_sn}",
             "manufacturer": "Jackery",
             "model": "Battery Pack" if sensor_group == "battery" else f"Sub-device Type {dev_type}",
+        }
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        """Return sub-device info using via_device_id on HA 2026.8+ or via_device on older HA."""
+        return {
+            **self._base_device_info,
+            **self._coordinator.get_subdevice_via_info(self._config_entry_id),
         }
 
     @property
@@ -2363,6 +2568,13 @@ class JackerySubDeviceSensor(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (
+            self._attr_state_class in (SensorStateClass.TOTAL, SensorStateClass.TOTAL_INCREASING)
+            and getattr(self, "_attr_native_value", None) is None
+        ):
+            last_sensor_data = await self.async_get_last_sensor_data()
+            if last_sensor_data is not None and last_sensor_data.native_value is not None:
+                self._attr_native_value = last_sensor_data.native_value
         # Register with coordinator using a unique ID format
         self._coordinator.register_sensor(self._attr_unique_id, self)
 

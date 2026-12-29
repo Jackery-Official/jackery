@@ -91,6 +91,7 @@ class JackeryPlugSwitch(SwitchEntity):
         self._plug_sn = plug_sn
         self._dev_type = dev_type
         self._coordinator = coordinator
+        self._config_entry_id = config_entry_id
         self._raw_data = {}
 
         host_sn = getattr(coordinator, "_device_sn", "")
@@ -98,12 +99,19 @@ class JackeryPlugSwitch(SwitchEntity):
         self._attr_unique_id = f"jackery_{host_sn}_plug_{plug_sn}_switch"
         self._attr_has_entity_name = True
 
-        self._attr_device_info = {
+        self._base_device_info = {
             "identifiers": {(DOMAIN, f"sub_{host_sn}_{plug_sn}")},
-            "via_device": (DOMAIN, host_sn) if host_sn else (DOMAIN, config_entry_id),
             "name": f"Jackery {host_sn} Plug {plug_sn}" if host_sn else f"Jackery Plug {plug_sn}",
             "manufacturer": "Jackery",
             "model": f"Sub-device Type {dev_type}",
+        }
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        """Return sub-device info using via_device_id on HA 2026.8+ or via_device on older HA."""
+        return {
+            **self._base_device_info,
+            **self._coordinator.get_subdevice_via_info(self._config_entry_id),
         }
 
     @property

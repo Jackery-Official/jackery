@@ -1,0 +1,62 @@
+{
+    "config": {
+        "step": {
+            "user": {
+                "title": "Configure Jackery",
+                "description": "Set up your Jackery Energy Monitor integration. Note: MQTT integration must be configured first. You can add multiple DIY3 hosts (one config entry per host).",
+                "data": {
+                    "device_sn": "Device SN",
+                    "token": "Token",
+                    "topic_prefix": "MQTT Topic Prefix"
+                }
+            },
+            "reauth_confirm": {
+                "title": "Reauthenticate Jackery",
+                "description": "Device {device_sn} rejected the current Token. Please re-enter a valid Token.",
+                "data": {
+                    "token": "Token"
+                }
+            }
+        },
+        "error": {
+            "already_configured": "Device is already configured",
+            "mqtt_not_configured": "MQTT integration is not configured or unavailable. Please configure MQTT first: Settings -> Devices & Services -> Add Integration -> MQTT"
+        },
+        "abort": {
+            "already_configured": "Device is already configured",
+            "reauth_successful": "Reauthentication successful"
+        }
+    },
+    "entity": {
+        "sensor": {
+            "device_status": {
+                "state": {
+                    "normal": "Normal",
+                    "waiting": "Waiting (Grid/PV Ready)",
+                    "alarm": "Alarm",
+                    "fault": "Fault",
+                    "standby": "Standby",
+                    "low_power": "Low Power (Over-discharge Protection)"
+                }
+            },
+            "ongrid_status": {
+                "state": {
+                    "on_grid": "On-Grid",
+                    "off_grid": "Off-Grid"
+                }
+            },
+            "ct_status": {
+                "state": {
+                    "online": "Online",
+                    "offline": "Offline"
+                }
+            },
+            "grid_meter_link": {
+                "state": {
+                    "normal": "Normal",
+                    "abnormal": "Abnormal"
+                }
+            }
+        }
+    }
+}

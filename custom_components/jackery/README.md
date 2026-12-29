@@ -13,7 +13,16 @@
 集成提供以下丰富的传感器数据：
 
 #### 📊 设备状态
-- **Status** (运行状态：normal / waiting / alarm / fault / standby / low_power，对应 `stat` 0-5)
+- **Status** (运行状态：`normal` / `waiting` / `alarm` / `fault` / `standby` / `low_power`，对应 `stat` 0-5；界面自动按 HA 语言翻译，原始状态值保持不变以兼容自动化)
+
+| 原始值 | 状态标识 | 含义 | 触发条件 | 解除 / 恢复条件 |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `normal` | 正常运行 | 系统处于正常充放电或并网运行状态 | — |
+| `1` | `waiting` | 等待就绪（并网/光伏启机准备） | 过渡状态：正在执行并网同步自检，或等待光伏光照达到启机门限（**非故障**） | 并网同步完成或 PV 输入达到门限后自动切回 `normal` |
+| `2` | `alarm` | 告警 | 触发一般性保护/告警（如温度、电压预警），建议结合 Jackery App 查看详情 | 环境或电气参数恢复至安全范围后自动解除 |
+| `3` | `fault` | 故障 | 触发严重故障保护，逆变输出可能已中止 | 结合 Jackery App 排查故障原因，必要时重启设备 |
+| `4` | `standby` | 待机 | 无充放电需求或满足自动待机条件，进入低耗待机 | 光伏输入、负载需求或充放电计划恢复时自动唤醒 |
+| `5` | `low_power` | 低功耗保护（防过放） | 电池电量触达放电截止下限（如 `socDischgLimit`）且当前无足够光伏输入，系统停用逆变放电防止过放（**非故障**） | 光照恢复充电或电网补电使 SOC 回升至恢复门限后自动解除 |
 
 #### 🌐 并网系统状态（type=106 全量属性）
 - **OnGrid Status** (并网状态 `ongridStat`：on_grid / off_grid)
@@ -26,7 +35,8 @@
 #### 🔋 电池信息
 - **Battery SOC** (主包电池电量 `batSoc`) - 单位：%
 - **Average SOC** (主机+加电包平均电量 `soc`) - 单位：%
-- **Battery Charge Power / Energy** (电池充/放电功率与能量) - W / kWh
+- **Battery Charge / Discharge Power & Energy** (系统总电池充/放电功率与能量，`type=106`) - W / kWh
+- **Internal Battery Charge / Discharge Power** (主机内置单体电池充/放电功率，`type=2`) - W
 - **Battery Temperature** (电池温度) - 单位：°C
 - **Battery Count** (加电包数量)
 - **Battery to AC Socket / Grid Port Energy** (电池到 AC 口 / 并网口能量) - kWh
@@ -45,7 +55,8 @@
 - **Max Output Power** (最大并网输出功率) - 单位：W
 
 #### 🔌 EPS (离网输出)
-- **AC Socket Output / AC Socket Input Power** (EPS 输出 / 输入功率) - 单位：W
+- **AC Socket Output Power / AC Socket Input Power** (EPS 输出功率 `swEpsOutPw` / 输入功率 `swEpsInPw`) - 单位：W
+- **AC Socket Power** (EPS 综合功率 `calc_ac_socket_power`，`swEpsInPw > 0` 时取输入，否则取输出) - 单位：W
 - **AC Socket Status** (交流插座通讯状态 `swEpsState`)
 - **AC Socket Switch** (EPS 开关状态)
 
@@ -128,7 +139,7 @@ config/
 
 ### Token 重新认证
 
-由于设备拒绝 Token 时不会回复任何报文，集成采用启发式判定：**配置完成后持续 5 秒轮询，若 120 秒内始终未收到任何本机消息**（极可能是 Token 无效或 SN 配错），将自动在集成页面弹出 **“Reauthentication Required”**，重新输入有效 Token 后会自动重新加载生效。
+当设备明确上报鉴权失败报文（`type=123` 且 `errorCode=401`）时，集成会自动在 HA 修复中心与集成页面弹出 **“重新认证（Reauthentication Required）”**，重新输入有效 Token 后会自动重新加载生效。若启动后超过 120 秒仍未收到设备首包，集成仅记录一次诊断警告日志以提示检查网络、Broker 或 Token，不会误弹重新认证循环。
 
 ## 架构设计
 
@@ -163,9 +174,10 @@ config/
    - 更新所有关联的实体状态，并按需刷新设备型号 / 固件版本
 
 4. **离线与异常处理**：
-   - 主机超过 **60 秒** 无消息 → 该主机所有实体标记 `Unavailable`，恢复后自动 `Available`
-   - 子设备从消息中消失超过 60 秒 → 对应实体标记 `Unavailable`（不删除），重现自动恢复
-   - JSON 解析失败 → 保留上一次有效缓存并记录 warning 日志
+   - 主机超过 **60 秒** 无有效更新 → 实体保持最后有效读数并在属性中标记 `data_stale: true`；超过 **300 秒** 无有效更新 → 标记为 `Unavailable`，恢复后自动 `Available`
+   - 子设备超过 **300 秒** 无上报 → 对应实体标记为 `Unavailable`（不删除），重现自动恢复
+   - 累计电量实体（`TOTAL_INCREASING`）已接入 `RestoreSensor`，HA 重启或重载后立即恢复上次有效读数
+   - JSON 解析失败或收到异常/空包 → 保留上一次有效缓存、不刷新主机心跳并记录 warning 日志
 
 ## MQTT 主题格式
 

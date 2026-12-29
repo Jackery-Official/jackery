@@ -26,5 +26,37 @@
             "already_configured": "该设备已配置",
             "reauth_successful": "重新认证成功"
         }
+    },
+    "entity": {
+        "sensor": {
+            "device_status": {
+                "state": {
+                    "normal": "正常运行",
+                    "waiting": "等待就绪（并网/光伏启机准备）",
+                    "alarm": "告警",
+                    "fault": "故障",
+                    "standby": "待机",
+                    "low_power": "低功耗保护（防过放）"
+                }
+            },
+            "ongrid_status": {
+                "state": {
+                    "on_grid": "并网",
+                    "off_grid": "离网"
+                }
+            },
+            "ct_status": {
+                "state": {
+                    "online": "在线",
+                    "offline": "离线"
+                }
+            },
+            "grid_meter_link": {
+                "state": {
+                    "normal": "正常",
+                    "abnormal": "异常"
+                }
+            }
+        }
     }
 }
